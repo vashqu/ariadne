@@ -70,3 +70,18 @@ def test_greek_topics_file_parses():
     drafts = load_greek(include_drafts=True)
     assert len(drafts) == 125
     assert all(not v.startswith(">") and "Patient" not in v[:20] for v in drafts.values())
+
+
+def test_age_sex_greek():
+    assert age_sex("Άνδρας 45 ετών με ιστορικό αναπλαστικού αστροκυτώματος") == (45.0, "male")
+    assert age_sex("Γυναίκα 32 ετών που προσέρχεται") == (32.0, "female")
+    assert age_sex("Άρρεν βρέφος 5 μηνών προσήλθε") == (5 / 12, "male")
+    assert age_sex("Η ασθενής είναι κορίτσι 15 ετών") == (15.0, "female")
+    assert age_sex("A 43-year-old woman, gravida 3 para 3, comes in. Urine β-hCG is negative.") == (43.0, "female")
+
+
+def test_age_sex_greek_clinician_and_relatives():
+    assert age_sex("Α 64 ετών, ΜΜΚΠ σταδίου IV") == (64.0, "male")
+    assert age_sex("Γ 58 ετών, μεταστατικό Ca μαστού") == (58.0, "female")
+    assert age_sex("Η μητέρα μου είναι 68 χρονών και έχει καρκίνο") == (68.0, "female")
+    assert age_sex("Ο πατέρας μου είναι 72 χρονών") == (72.0, "male")

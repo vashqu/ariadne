@@ -15,11 +15,10 @@ Runs (all search every trial status, no region filter, since TREC trials are wor
   A-neg      no-LLM negation: negated findings removed from the query
   A-filter   age/sex hard filters, taken from the description with a regex
   A-multi    multi-query: description + each sentence as its own query
+  A-filter-multi  both of the above
   B          Greek → Qwen (Ollama) → same as A
   C          Greek → Opus-MT → same as A
   A-el       Greek description searched as-is, no translation (shows why translation is needed)
-  D          Greek description → multilingual-e5 vectors, no translation (needs `python -m evals.e5` first)
-  A-e5       English description → multilingual-e5 vectors (compare with A-dense)
 """
 
 from __future__ import annotations
@@ -56,7 +55,6 @@ class RunSpec:
     negation: bool = False
     filters: bool = False
     multi: bool = False
-    e5: bool = False  # multilingual-e5 vectors only (run D), instead of BM25 + MedCPT
 
 
 RUNS = {
@@ -67,11 +65,10 @@ RUNS = {
     "A-neg": RunSpec("A-neg", negation=True),
     "A-filter": RunSpec("A-filter", filters=True),
     "A-multi": RunSpec("A-multi", multi=True),
+    "A-filter-multi": RunSpec("A-filter-multi", filters=True, multi=True),
     "A-el": RunSpec("A-el", greek=True),
     "B": RunSpec("B", greek=True),  # translator from --translator
     "C": RunSpec("C", greek=True, translator="opus-mt"),
-    "D": RunSpec("D", greek=True, e5=True),
-    "A-e5": RunSpec("A-e5", e5=True),  # English with e5: compare with A-dense (English with MedCPT)
 }
 ENGLISH_DEFAULT = ["A", "A-bm25", "A-dense", "A-float", "A-neg", "A-filter", "A-multi"]
 
@@ -81,9 +78,19 @@ _AGE = re.compile(r"\b(\d+(?:\.\d+)?)\s*-?\s*(year|yr|y/o|yo|y\.o\.|month|week|d
 _AGE_SEX = re.compile(r"^\D{0,20}?\b(\d+)\s*(?:yo|y/o)?\s*([MF])\b")  # "48 M with...", "74M hx of", "22yo F"
 _FEMALE = re.compile(r"\b(woman|female|girl|lady|she|her|mother|pregnant)\b", re.I)
 _MALE = re.compile(r"\b(man|male|boy|gentleman|he|his|him)\b", re.I)
+# Greek, matched on accent-free lowercase text: "45 ετών", "5 μηνών"; "Γυναίκα", "η ασθενής", "Αγόρι", "Άρρεν".
+_AGE_EL = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(ετων|ετουσ|ετους|χρονων|μηνων|εβδομαδων|ημερων)\b")
+_FEMALE_EL = re.compile(r"\b(γυναικα|θηλυ|κοριτσι|κοπελα|εγκυοσ|εγκυος|η ασθενησ|η ασθενης|η μητερα μου|η γιαγια μου)\b")
+_MALE_EL = re.compile(r"\b(ανδρασ|ανδρας|ανδρα|αρρεν|αγορι|ο ασθενησ|ο ασθενης|αγροτησ|αγροτης|πατερασ μου|πατερας μου|"
+                      r"ο αντρασ μου|ο αντρας μου|ο γιοσ μου|ο γιος μου)\b")
+_SEX_ABBR_EL = re.compile(r"^\s*([αγ])\s*,?\s*\d+\s*ετων")  # clinician notes: "Α 64 ετών" / "Γ 58 ετών"
 
 
 def age_sex(description: str) -> tuple[float | None, str | None]:
+    """Age and sex as stated in an English or Greek description (TREC states them in the first sentence)."""
+    head = description[:200]  # Greek if most letters are Greek ("β-hCG" in English text must not count)
+    if len(re.findall(r"[α-ωά-ώΑ-ΩΆ-Ώ]", head)) > len(re.findall(r"[a-zA-Z]", head)):
+        return _age_sex_el(description)
     age = sex = None
     if m := _AGE_SEX.search(description):
         return float(m.group(1)), "male" if m.group(2) == "M" else "female"
@@ -93,6 +100,25 @@ def age_sex(description: str) -> tuple[float | None, str | None]:
         age = float(m.group(1)) / div
     head = description[:300]
     f, mm = _FEMALE.search(head), _MALE.search(head)
+    if f and (not mm or f.start() < mm.start()):
+        sex = "female"
+    elif mm:
+        sex = "male"
+    return age, sex
+
+
+def _age_sex_el(description: str) -> tuple[float | None, str | None]:
+    from core.text import strip_accents
+
+    low = strip_accents(description).lower()
+    age = sex = None
+    if m := _AGE_EL.search(low):
+        div = {"μηνων": 12, "εβδομαδων": 52, "ημερων": 365}.get(m.group(2), 1)
+        age = float(m.group(1).replace(",", ".")) / div
+    if m := _SEX_ABBR_EL.match(low):
+        return age, "male" if m.group(1) == "α" else "female"
+    head = low[:300]
+    f, mm = _FEMALE_EL.search(head), _MALE_EL.search(head)
     if f and (not mm or f.start() < mm.start()):
         sex = "female"
     elif mm:
@@ -125,24 +151,27 @@ def load_greek(include_drafts: bool) -> dict[str, str]:
     return out
 
 
-def run(spec: RunSpec, index: SearchIndex, topics: dict[str, str], qrels, log=print) -> dict[str, dict]:
+def run(spec: RunSpec, index: SearchIndex, topics: dict[str, str], qrels, log=print,
+        statuses: tuple[str, ...] = ALL_STATUSES) -> dict[str, dict]:
+    """`qrels` maps topic id → {trial id: grade}; `statuses` limits which trials are searched."""
     ids = list(topics)
     texts = [topics[i] for i in ids]
+    originals = list(texts)
     if spec.translator:
         from .translate import translate_all
 
         texts = translate_all(spec.translator, texts, log)
     per_topic = {}
-    if spec.e5:
-        return run_e5(spec, index, ids, texts, qrels, log)
     queries_all, negated_all, filters_all = [], [], []
-    for tid, t in zip(ids, texts):
+    for tid, t, orig in zip(ids, texts, originals):
         neg = detect(t) if spec.negation else None
         main = neg.positive_text if neg else t
         queries_all.append([main] + (sentences(main) if spec.multi else []))
         negated_all.append(neg.negated if neg else [])
-        age, sex = age_sex(t) if spec.filters else (None, None)
-        filters_all.append(Filters(age=age, sex=sex, statuses=ALL_STATUSES))
+        # Age/sex come from the original text, as the step 4 parser will do: translation can flip them
+        # (Qwen 4B turned "Α 55 ετών", Α = άνδρας, into "F 55 years old").
+        age, sex = age_sex(orig) if spec.filters else (None, None)
+        filters_all.append(Filters(age=age, sex=sex, statuses=statuses))
 
     # Encode every query once, in batches.
     flat = [q for qs in queries_all for q in qs]
@@ -155,26 +184,7 @@ def run(spec: RunSpec, index: SearchIndex, topics: dict[str, str], qrels, log=pr
         resp = index.search(qs, f, k=100, n=N_RESULTS, negated=neg, use_bm25=spec.bm25, use_dense=spec.dense,
                             use_float=spec.use_float, qvecs=qv, explain=False)
         ranked = [r.trial["trial_id"] for r in resp.results]
-        per_topic[tid] = {"query": t, "ranked": ranked, **metrics.score_topic(ranked, qrels[tid])}
-    log(f"[eval] {spec.name}: {len(ids)} topics in {time.time() - t0:.1f}s")
-    return per_topic
-
-
-_e5_index = None
-
-
-def run_e5(spec: RunSpec, index: SearchIndex, ids: list[str], texts: list[str], qrels, log=print) -> dict[str, dict]:
-    global _e5_index
-    from .e5 import E5Index
-
-    shard = index.shard("all")
-    if _e5_index is None:
-        _e5_index = E5Index(len(shard.trials), shard.chunk_trial)
-    t0 = time.time()
-    per_topic = {}
-    for tid, t, ranked_idx in zip(ids, texts, _e5_index.rank(texts, N_RESULTS)):
-        ranked = [shard.trials[i]["trial_id"] for i in ranked_idx]
-        per_topic[tid] = {"query": t, "ranked": ranked, **metrics.score_topic(ranked, qrels[tid])}
+        per_topic[tid] = {"query": t, "ranked": ranked, **metrics.score_topic(ranked, qrels.get(tid, {}))}
     log(f"[eval] {spec.name}: {len(ids)} topics in {time.time() - t0:.1f}s")
     return per_topic
 
@@ -230,6 +240,8 @@ def main() -> None:
     ap.add_argument("--greek", action="store_true", help="restrict every run to topics with a Greek translation")
     ap.add_argument("--include-drafts", action="store_true", help="also use Greek translations not yet reviewed")
     ap.add_argument("--translator", help="translator for run B, e.g. ollama:qwen3.5:4b")
+    ap.add_argument("--filters", action="store_true", help="add age/sex filters to every run")
+    ap.add_argument("--multi", action="store_true", help="add multi-query to every run")
     ap.add_argument("--name", default="", help="suffix for the report file name")
     a = ap.parse_args()
 
@@ -250,6 +262,11 @@ def main() -> None:
             if not a.translator:
                 raise SystemExit("run B needs --translator ollama:<model>")
             spec = RunSpec(f"B ({a.translator.split(':', 1)[1]})", greek=True, translator=a.translator)
+        if a.filters or a.multi:
+            from dataclasses import replace
+
+            spec = replace(spec, name=spec.name + " +" + "+".join(x for x, on in (("filters", a.filters), ("multi", a.multi)) if on),
+                           filters=spec.filters or a.filters, multi=spec.multi or a.multi)
         src = {k: greek[k] for k in topics} if spec.greek else topics
         per = run(spec, index, src, qrels)
         results[spec.name] = per
@@ -265,7 +282,7 @@ def main() -> None:
             + (" Greek translations include unreviewed drafts." if a.include_drafts else ""))
     stamp = time.strftime("%Y-%m-%d")
     path = REPORT_DIR / f"{stamp}{'-' + a.name if a.name else ''}.md"
-    print(report(results, extra, names[0] if names[0] in results else "A", path, note))
+    print(report(results, extra, next(iter(results)), path, note))
     print(f"→ {path}")
 
 

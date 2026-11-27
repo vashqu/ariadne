@@ -84,7 +84,7 @@ Searches the free text (title, conditions, summary, inclusion criteria; Greek tr
 
 Exclusion criteria are stored separately and used only for **non-blocking warnings**: if a patient term appears in a trial's exclusion list, the result shows a neutral notice (`⚠ Term mentioned in exclusion criteria: <term> — verify with trial text`). It is never a hard filter, because simple text matching has known blind spots: it misses synonyms and lab proxies (*"metformin"* → *"diabetes mellitus"*, *"renal failure"* → *"eGFR < 30"*) and can false-alarm on qualified exclusions (*"uncontrolled hypertension"*). A lightweight synonym map for common comorbidities and lab values can be added later to improve coverage without needing an LLM.
 
-**Model:** MedCPT (NCBI, trained on PubMed search logs, separate query and document encoders) is the default. `multilingual-e5` stays available as a config option. The eval (§6) decides.
+**Model:** MedCPT (NCBI, trained on PubMed search logs, separate query and document encoders). `multilingual-e5` was evaluated as an alternative and dropped (§6, run D).
 
 ### 3.4 Fusion
 Reciprocal Rank Fusion: `score(d) = Σ 1 / (k + rank_i(d))` over the BM25 and vector rankings (k = 60). It uses rank positions only, so the two kinds of score never need to be balanced against each other. UI controls: **K** = candidates retrieved per method, **N** = results shown.
@@ -106,15 +106,14 @@ Qwen3.5 via Ollama locally (later WebLLM / transformers.js in the browser), with
 - **Positive vs. negated findings:** `PatientProfile` separates positive conditions/biomarkers from negated or absent findings (e.g. `HER2-`, no brain metastases, no prior immunotherapy) so negated terms are not sent as positive search terms (§3.3).
 - **Valid ≠ correct:** the extracted fields only pre-fill the form, and the user confirms them.
 
-| Tier | Approx. download / RAM | Role |
-|---|---|---|
-| Best — 9B | ~6 GB / 16 GB | Optional upgrade: medical terms, long clinical notes |
-| **Standard — 4B** | 4.0 GB (measured, Ollama `qwen3.5:4b`) / 8 GB | **Default** |
-| Light — 2B | ~1.5 GB / 4 GB | Phones, older laptops |
-| 0.8B | — | Offered only if the eval shows it beats the no-LLM fallback |
-| None | 0 | Opus-MT + regex; user fills in the form |
+Two modes, nothing else:
 
-The sizes above are estimates, to be replaced with measured values. A **model picker** suggests a tier for the device, shows requirements and a short "what's better" note (with eval results in plain words if they read clearly), warns before large downloads on mobile data, and has a "remove downloaded model" button.
+| Mode | Download / loaded RAM | Translation | Fields |
+|---|---|---|---|
+| **LLM: Qwen3.5 4B** (`qwen3.5:4b`) | 4.0 GB / 4.1 GB | Qwen | Extracted by Qwen, confirmed by the user |
+| **No LLM** | Opus-MT 0.6 GB (float32 weights) | Opus-MT (`opus-mt-tc-big-el-en`) + glossary | Regex (age, sex), user fills in the rest |
+
+Sizes are measured: Ollama download / loaded size with a 4,096-token context, on Apple silicon (MLX runner). **2B, 9B and 0.8B are dropped** (§6): 2B translates no better than Opus-MT, so on devices that can't run 4B the no-LLM mode is as good and smaller; 9B finds the same trials as 4B, 1.6× slower and with 1.9× the RAM; 0.8B would be weaker than 2B. An **LLM toggle** shows the download size and a short "what's better" note, warns before large downloads on mobile data, and has a "remove downloaded model" button.
 
 ## 6. Evaluation
 
@@ -127,18 +126,69 @@ The sizes above are estimates, to be replaced with measured values. A **model pi
 | A. Original English → MedCPT + BM25 | Upper bound (perfect translation) |
 | B. Greek → Qwen translation → search (per model size) | Main pipeline |
 | C. Greek → Opus-MT → search | No-LLM fallback |
-| D. Greek → multilingual-e5, no translation | Alternative we rejected (needs a second ~100k-chunk embedding; run last) |
+| D. Greek → multilingual-e5, no translation | Rejected after measuring (below); its code was removed |
 | A-el. Greek searched as-is | Shows what happens without translation |
 
 - **Opus-MT:** `Helsinki-NLP/opus-mt-tc-big-el-en` (CC-BY-4.0, pinned revision; there is no `opus-mt-el-en`). It translates sentence by sentence, with long lists split at commas, because Marian models drop the end of long inputs. transformers 5 loads this checkpoint's output layer wrongly and produces gibberish, so the code re-ties it to the embeddings.
 - Run A also has variants: BM25 only, vectors only, float32, no-LLM negation, age/sex filters (taken from the description with a regex) and multi-query.
 
 Additional comparisons on the same queries:
-- **Vector precision:** int8 vs float32. Int8 is used everywhere if the loss is negligible; otherwise the local version keeps float16. (First sanity check on 8 queries, vector search only: 19–20 of the top 20 identical, but #1 swapped between near-tied trials in 3 of 8. Needs the judged eval to settle.) Build with `--keep-float` to write the float32 vectors for this comparison.
+- **Vector precision:** int8 vs float32. Int8 is used everywhere if the loss is negligible; otherwise the local version keeps float16. **Settled: int8.** On the 125 TREC topics, float32 vs int8 differ by −0.002 nDCG@10 (95% interval −0.007 to +0.002). Build with `--keep-float` to write the float32 vectors for this comparison.
 - **Negation:** LLM vs no-LLM detector. Measured as precision/recall of negated findings on the hand-written Greek set, and by the effect on retrieval.
 - **Query strategy:** full description only vs multi-query (description + key terms).
 
-Metrics: nDCG@10 (graded, as in official TREC) and Recall@100 (main measure: the gap between A and B), plus P@10. P@10 and Recall@100 count eligible trials only. Every difference from the baseline has a 95% paired bootstrap interval over topics: an interval that excludes 0 is a real difference. Translation quality: chrF against the English original, and medical term preservation (the share of the 10 rarest corpus terms of the original that survive the round trip). Field extraction accuracy comes in step 4. Plus a hand-written set of ~30 Greek queries against the real Greek corpus, split between **colloquial patient descriptions** and **clinician shorthand/abbreviations** (`ΜΜΚΠ`, `ΧΜΘ`, `ΔΜ2`, etc.).
+**English results (2026-11-27, `evals/reports/2026-11-27-english*.md`):** run A scores nDCG@10 0.453, P@10 0.290, Recall@100 0.267. Differences from A, with 95% intervals:
+- **Hybrid vs BM25 alone:** same nDCG@10, but BM25 alone loses 0.025 Recall@100 (real). MedCPT vectors alone are much worse (−0.128 nDCG@10): long descriptions are far from the short queries MedCPT was trained on. Hybrid stays.
+- **int8:** no measurable loss (above).
+- **No-LLM negation:** no effect either way on TREC (−0.002 nDCG@10, interval −0.022 to +0.016). It is kept for the exclusion notices; its retrieval effect is re-measured on the Greek set.
+- **Age/sex filters:** +0.038 nDCG@10, +0.056 Recall@100 (real). Extracting age and sex reliably matters (step 4).
+- **Multi-query (description + each sentence):** +0.059 Recall@100 (real), nDCG@10 not significant.
+- **Filters + multi-query together:** +0.045 nDCG@10, **+0.101 Recall@100** (0.368). This is the best configuration so far; the Greek runs were done both with and without it.
+
+**Greek results (2026-11-27, all 125 topics reviewed by a native speaker, `evals/reports/2026-11-27-greek*.md`):**
+
+| Run | Plain nDCG@10 / Recall@100 | + filters + multi-query | Gap from English (+filters+multi) |
+|---|---|---|---|
+| A. English original | 0.453 / 0.267 | 0.498 / 0.368 | — |
+| B. Greek → Qwen3.5 4B | 0.424 / 0.265 | 0.480 / 0.360 | −0.018 nDCG (−0.042 to +0.008, not significant), −0.008 recall (n.s.) |
+| C. Greek → Opus-MT | 0.404 / 0.248 | 0.455 / 0.339 | −0.043 nDCG, −0.029 recall (both real) |
+| A-el. Greek untranslated | 0.114 / 0.092 | 0.005 / 0.048 | unusable |
+
+- **Translation works.** With Qwen 4B, Greek search is within noise of searching the English original. Qwen beats Opus-MT by +0.026 nDCG@10 (interval +0.001 to +0.054) and +0.022 Recall@100 (+0.009 to +0.035). Translation quality: chrF 65.7 vs 63.0; key terms kept 62% vs 56%.
+- **Opus-MT is a usable fallback** (−0.043 nDCG), but it makes meaning errors: "όγκος προστάτη" → "prostate tumor", "ατελούς κένωσης" → "incomplete bowel movement", "τρόμος" → "fright", ΑΕΕ → "GNI". These are the glossary's targets in step 4.
+- **Qwen 4B's errors are rarer but clinically serious** (CABG → "aortic valve replacement", "patent arteries" → "severe disease"). Translations are shown to the user and the registry text stays the reference (§7).
+- **Untranslated Greek fails** (0.114), and multi-query makes it worse (0.005): every Greek sentence adds a noise ranking to the fusion. Multi-query must only run on English (translated) text.
+- **Age/sex filters work from Greek** (the regex reads "45 ετών", Άνδρας/Γυναίκα): 124 of 125 topics match the English, and the one difference is a correction in the Greek.
+- **Age and sex are read from the original Greek, never from the translation.** On clinician shorthand, Qwen 4B turned "Α 55 ετών" (Α = άνδρας) into "F 55 years old" / "female". The regex also reads Α/Γ + age and relatives ("η μητέρα μου", "ο πατέρας μου"). Ages without a unit ("τώρα είμαι 34") aren't detected; the filter then stays off.
+
+**Model size (Qwen3.5 2B / 4B / 9B, same 125 topics, `evals/reports/2026-11-27-greek-qwen-*.md`):**
+
+| Translator | chrF | Key terms kept | nDCG@10 / Recall@100 (+filters+multi) | vs 4B: Δ nDCG@10 | vs 4B: Δ Recall@100 | Time per description* |
+|---|---|---|---|---|---|---|
+| Qwen 2B | 62.6 | 54% | 0.449 / 0.348 | −0.031 (−0.053 to −0.009) | −0.012 (−0.023 to −0.001) | 13.8 s |
+| **Qwen 4B** | 65.7 | 62% | **0.480 / 0.360** | — | — | 21.3 s |
+| Qwen 9B | 67.8 | 64% | 0.476 / 0.369 | −0.004 (−0.019 to +0.012) | +0.009 (−0.000 to +0.019) | 33.2 s |
+| Opus-MT | 63.0 | 56% | 0.455 / 0.339 | −0.025 (−0.051 to +0.002) | −0.021 (−0.034 to −0.009) | — |
+
+\*Mean over 7 TREC descriptions (~170 words), warm model, 16 GB M-series Mac, Ollama running alone.
+- **4B is the only LLM kept** (2B and 9B were removed after this run; their reports stay in `evals/reports/`). 9B translates a little better (chrF +2.1) but finds the same trials, 1.6× slower and with 1.9× the RAM. 2B is no better than Opus-MT and worse than 4B on both measures, so on devices that can't run 4B, Opus-MT (no LLM) is as good and much smaller. 2B and 9B are dropped.
+
+**Run D (multilingual-e5-base, Greek searched without translation, vectors only, `evals/reports/2026-11-27-e5.md`):** nDCG@10 0.087, Recall@100 0.041. For reference, English with MedCPT vectors only scores 0.325 / 0.228 and English with e5 vectors 0.370 / 0.197. A multilingual embedding doesn't bridge Greek patient text to English trials. Translation stays. e5 is dropped and its eval code removed; the report keeps the numbers.
+
+**Hand-written Greek queries (31, real Greek index, open trials, graded by a native speaker; `evals/reports/2026-11-27-greek-queries.md`):** all runs use filters + multi-query except untranslated Greek. "English intent" is the one-line English summary of each query, the upper bound.
+
+| Run | All 31: nDCG@10 / P@10 | Patient (15) | Clinician (16) |
+|---|---|---|---|
+| English intent | 0.777 / 0.429 | 0.814 | 0.742 |
+| **Qwen 4B** | **0.707 / 0.419** | 0.740 | 0.677 |
+| Opus-MT | 0.658 / 0.384 | 0.708 | 0.611 |
+| Greek untranslated | 0.264 / 0.168 | 0.153 | 0.367 |
+
+- Qwen 4B vs English intent: −0.070 nDCG@10 (−0.146 to +0.006, not significant). Opus-MT vs English intent: −0.119 (−0.208 to −0.035, real). Qwen 4B vs Opus-MT: +0.049 (−0.023 to +0.124); same direction as TREC but 31 queries are too few to make it significant.
+- **Clinician shorthand is where the translators differ most, in both directions.** Opus-MT leaves abbreviations as letters: ΚΑ/ΚΕ/ΚΜ → "CA … KE … KM" (gq21), ΙΠΙ → "IPI" (gq24), ΥΔ-ΠΣ → "HR-PS" (gq25). Qwen expands them but sometimes wrongly: ΑΥ → "AF", ΔΛ → "HF" (gq20), ΠΑΥ → "PAU" (gq31), and Α (man) → "F". On those queries the other translator wins by 0.3–0.6 nDCG@10. The step-4 glossary pre-pass targets both.
+- Recall@100 is ~1.0 for every translated run: the pool is only 10 deep, so nearly all known relevant trials come from these same runs. Only nDCG@10 and P@10 are meaningful here. About 100 of the 716 pairs were left `?` (unsure) and count as not relevant.
+
+Metrics: nDCG@10 (graded, as in official TREC) and Recall@100 (main measure: the gap between A and B), plus P@10. P@10 and Recall@100 count eligible trials only. Every difference from the baseline has a 95% paired bootstrap interval over topics: an interval that excludes 0 is a real difference. Translation quality: chrF against the English original, and medical term preservation (the share of the 10 rarest corpus terms of the original that survive the round trip). Field extraction accuracy comes in step 4. Plus a hand-written set of 31 Greek queries against the real Greek corpus (`evals/greek_queries.md`, reviewed by a native speaker): 15 **colloquial patient descriptions** and 16 in **clinician shorthand/abbreviations** (`ΜΜΚΠ`, `ΧΜΘ`, `ΣΔ2`, etc.). The top 10 open trials from 4 runs are pooled into `evals/greek_judgments.md` (716 pairs) and graded by the native speaker on the TREC scale; `python -m evals.greek_queries eval` then scores every translator, split by query type.
 
 ## 7. UI
 
@@ -201,11 +251,11 @@ evals/     TREC topics + Greek translations, run_eval.py, reports
 1. **Data download:** both sources → merged SQLite with status tags
 2. **Index + search core**, tested from the command line
 3. **Eval harness:** runs A–D
-4. **Parsing:** Qwen + Pydantic + fallback, measured per model size
-5. **FastAPI + HTML UI** with both toggles, detail view and model picker
+4. **Parsing:** Qwen 4B + Pydantic vs the no-LLM fallback (incl. LLM vs no-LLM negation)
+5. **FastAPI + HTML UI** with both toggles, detail view and LLM on/off
 6. **GitHub Pages:** JS search over the same index files, in-browser models
 
 ### Static deployment reality check (Step 6)
 - **Index size (to decide):** the data has 5,802 trials, 1,006 of them open. With 768-dimension MedCPT vectors and about 3 chunks per trial, the vectors are ~13 MB int8 for all trials, or ~2.3 MB for open trials only. The status shards let the site load `open` first and fetch `closed` only on demand. Measured (step 2): `open` = vectors.i8 1.7 MB, bm25.json 1.1 MB, **trials.json 8.5 MB**; `closed` = 7.7 MB / 3.8 MB / **24 MB**. The trial records, not the vectors, are the big part. For the web they should be split into a small result-card file plus per-trial detail files loaded on click.
-- **In-browser models & WebGPU:** Running MedCPT's query encoder in the browser requires a quantized ONNX (`q8`) export for `transformers.js`, and Qwen 2B–4B requires WebGPU (still uneven on mobile browsers and older laptops). The **zero-model path** (BM25 + region/age/sex filters + curated Greek glossary) must therefore work cleanly standalone on mobile.
+- **In-browser models & WebGPU:** Running MedCPT's query encoder in the browser requires a quantized ONNX (`q8`) export for `transformers.js`, and Qwen 4B requires WebGPU (still uneven on mobile browsers and older laptops). The **zero-model path** (BM25 + region/age/sex filters + curated Greek glossary) must therefore work cleanly standalone on mobile.
 - **Automated refresh:** a scheduled GitHub Action (e.g. weekly) should re-download, rebuild and publish the static index so `data_fetched_at` stays current. **CTIS may block cloud servers** (it returned 403 Forbidden once during development), so the refresh must tolerate a CTIS failure: keep the last good CTIS data, still refresh ClinicalTrials.gov, and show each source's own date.
