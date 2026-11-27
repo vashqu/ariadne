@@ -15,6 +15,8 @@ class Site(BaseModel):
 
     name: str | None = None
     city: str | None = None
+    postcode: str | None = None
+    regions: list[str] = Field(default_factory=list)  # see regions.py; ["unknown"] if unresolved
     status: str | None = None  # source-specific raw site status, if any
     contact_name: str | None = None
     contact_phone: str | None = None

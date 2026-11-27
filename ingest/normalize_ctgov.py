@@ -6,6 +6,7 @@ import re
 
 from .eligibility import split_eligibility
 from .models import Contact, Site, StatusTag, TrialRecord
+from .regions import site_regions
 
 EUCT_RE = re.compile(r"\b(\d{4}-\d{6}-\d{2}-\d{2})\b")
 EUDRACT_RE = re.compile(r"\b(\d{4}-\d{6}-\d{2})\b(?!-\d)")
@@ -68,7 +69,8 @@ def normalize(study: dict) -> TrialRecord:
         if (loc.get("country") or "").strip().lower() != "greece":
             continue
         c0 = (loc.get("contacts") or [{}])[0]
-        sites.append(Site(name=loc.get("facility"), city=loc.get("city"), status=loc.get("status"),
+        sites.append(Site(name=loc.get("facility"), city=loc.get("city"), postcode=loc.get("zip"),
+                          regions=site_regions(loc.get("zip"), loc.get("city")), status=loc.get("status"),
                           contact_name=c0.get("name"), contact_phone=c0.get("phone"), contact_email=c0.get("email")))
 
     tag, raw = status_tag(status.get("overallStatus", "UNKNOWN"), [s.status for s in sites])

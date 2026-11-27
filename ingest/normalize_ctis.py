@@ -7,6 +7,7 @@ import json
 import re
 
 from .models import Contact, Site, StatusTag, TrialRecord
+from .regions import site_regions
 
 GREEK_LANG = 5
 EUDRACT_RE = re.compile(r"\b(\d{4}-\d{6}-\d{2})\b(?!-\d)")
@@ -132,9 +133,12 @@ def normalize(full: dict, today: dt.date | None = None) -> TrialRecord:
     sites = []
     for s in (gr or {}).get("trialSites", []):
         oai = s.get("organisationAddressInfo") or {}
+        addr = oai.get("address") or {}
         sites.append(Site(
             name=(oai.get("organisation") or {}).get("name"),
-            city=(oai.get("address") or {}).get("city"),
+            city=addr.get("city"),
+            postcode=addr.get("postcode"),
+            regions=site_regions(addr.get("postcode"), addr.get("city")),
             contact_phone=s.get("phone") or oai.get("phone"),
             contact_email=s.get("email") or oai.get("email"),
         ))
