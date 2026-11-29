@@ -51,10 +51,10 @@ LLMCall = Callable[[str, str, dict, list[dict]], str]  # (system, user, schema, 
 @dataclass
 class ParseResult:
     profile: PatientProfile
-    mode: str  # "llm" | "no-llm"
+    mode: str  # "llm" | "no-llm" | "no-model" (static site)
     language: str  # "el" | "en"
     glossary: list[str] = field(default_factory=list)  # hints given to the LLM, or expansions applied for Opus-MT
-    sources: dict[str, str] = field(default_factory=dict)  # field -> regex | llm | dictionary | rule | opus-mt
+    sources: dict[str, str] = field(default_factory=dict)  # field -> regex | llm | dictionary | rule | opus-mt | glossary
     notes: list[str] = field(default_factory=list)
 
 
@@ -183,6 +183,30 @@ def parse(text: str, use_llm: bool = True, model: str = DEFAULT_LLM, use_glossar
     applied = [f"{h.abbr} → {h.reading.greek}" for h in hits if h.reading]
     profile = PatientProfile(text_en=text_en, negated=negated, **base)
     return ParseResult(profile, "no-llm", "el" if greek else "en", sorted(set(applied)), sources, notes)
+
+
+def parse_no_model(text: str) -> ParseResult:
+    """The static site's parser without any model (DESIGN §10 step 6; web/engine/parse.js is the same in JavaScript).
+    Age, sex and region as always; Greek abbreviations and the glossary's written-out terms replaced by English
+    (the rest of the Greek stays, and only matches drug names, codes and numbers in the English index); negated
+    findings from the rule detector."""
+    text = " ".join(text.split())
+    greek = is_greek(text)
+    age, sex = age_sex(text)
+    if age is not None and not 0 <= age <= 120:
+        age = None
+    base = {"age": age, "sex": sex, "region": region_from_text(text)}
+    sources = {k: ("dictionary" if k == "region" else "regex") for k, v in base.items() if v is not None}
+    applied: list[str] = []
+    text_en = text
+    if greek:
+        text_en, applied = glossary.to_english(text)
+        sources["text_en"] = "glossary"
+    negated = detect(text_en).negated
+    if negated:
+        sources["negated"] = "rule"
+    profile = PatientProfile(text_en=text_en, negated=negated, **base)
+    return ParseResult(profile, "no-model", "el" if greek else "en", applied, sources)
 
 
 # --- profile → search inputs -----------------------------------------------------------------------

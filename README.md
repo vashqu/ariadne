@@ -1,4 +1,6 @@
-# Clinical Trial Searcher (Greece)
+# ARIADNE (ΑΡΙΑΔΝΗ)
+
+Clinical trials in Greece, like Ariadne's thread through the labyrinth.
 
 Describe a patient in Greek or English and find clinical trials in Greece they might qualify for. Everything runs locally, for free, and the description never leaves your machine.
 
@@ -12,7 +14,8 @@ See [DESIGN.md](DESIGN.md) for how it works and why.
 - [x] Step 2: search index (BM25 + MedCPT vectors + Reciprocal Rank Fusion), command-line search
 - [x] Step 3: evals (TREC English + Greek, hand-written Greek queries; LLM vs no-LLM negation moves to step 4)
 - [x] Step 4: patient-description parsing (Qwen3.5 4B + Pydantic, or glossary + Opus-MT without an LLM)
-- [ ] Step 5: web UI (FastAPI + HTML): built, Greek UI text awaiting review
+- [x] Step 5: web UI (FastAPI + HTML): Greek and English, patient and clinician views, optional AI
+- [ ] Step 6: static version on GitHub Pages: options measured (6a), JavaScript engine done (6b), search pack next
 
 ## Setup
 
@@ -31,6 +34,14 @@ Web app (local only, http://127.0.0.1:8000):
 ```bash
 uv run python -m api                 # opens the browser; the description never leaves this machine
 uv run python -m api.locales         # after editing web/locales/strings.md (UI text, Greek reviewed per row)
+```
+
+Static site (search runs in the browser; DESIGN §10 step 6):
+
+```bash
+uv run python -m pages.build                              # → _site/
+python3 -m http.server 8000 --bind 127.0.0.1 -d _site     # try it at http://127.0.0.1:8000
+uv run pytest -m parity                                   # the JavaScript engine gives exactly the Python results (~40 s, needs Node)
 ```
 
 Search from the command line:
@@ -63,6 +74,8 @@ uv run python -m evals.greek_queries pool                     # hand-written Gre
 uv run python -m evals.greek_queries eval                     # score them once graded
 uv run python -m evals.run_parse                              # step 4: parser field accuracy + retrieval (~1 h first run, then cached)
 uv run python -m evals.run_parse --pool                       # also add the parser runs' top 10 to the judging sheet
+uv run python -m evals.run_browser export                     # step 6a: inputs for the 8-bit browser models
+uv run --with onnxruntime python -m evals.run_browser eval --medcpt-q8 <model_quantized.onnx>  # no model vs search pack
 ```
 
 Greek topics live in [evals/topics_el.md](evals/topics_el.md) (all 125 reviewed by a native speaker). Only `reviewed: yes` topics are used unless `--include-drafts` is passed. Hand-written queries are in [evals/greek_queries.md](evals/greek_queries.md), their grades in [evals/greek_judgments.md](evals/greek_judgments.md), and the hand-labelled profiles for the parser eval in [evals/profiles_gold.md](evals/profiles_gold.md). Reports go to [evals/reports/](evals/reports/).

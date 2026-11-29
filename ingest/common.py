@@ -14,7 +14,7 @@ DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "trials.db"
 
 # Generic client name: no personal details are sent to the registries.
-USER_AGENT = "clinical-trial-searcher/0.1 (open-source research tool)"
+USER_AGENT = "ariadne/0.1 (open-source research tool)"
 RETRYABLE = {429, 500, 502, 503, 504}
 
 SCHEMA = """

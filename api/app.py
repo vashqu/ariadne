@@ -86,6 +86,26 @@ def card(r) -> dict:
     }
 
 
+def run_search(index, body: SearchIn, use_dense: bool = True, qvecs=None) -> dict | None:
+    """The /api/search response for a confirmed profile; None when there is nothing to search for. The static site's
+    engine (web/engine/engine.js) returns the same JSON, without vectors unless the search pack is loaded."""
+    profile = PatientProfile(text_en=body.text_en, conditions=body.conditions, biomarkers=body.biomarkers,
+                             negated=body.negated)
+    queries = profile_queries(profile, extra="both", negation="rule")
+    if not queries:
+        return None
+    regions = [r for r in body.regions or [] if r in REGIONS] or None
+    phases = [p for p in body.phases or [] if p in PHASES] or None
+    statuses = OPEN_STATUSES + (("closed",) if body.include_closed else ())
+    warn = list(dict.fromkeys(body.conditions + body.biomarkers + body.prior_treatments)) \
+        or default_warn_terms(queries[:1])
+    resp = index.search(queries, Filters(age=body.age, sex=body.sex, statuses=statuses, regions=regions,
+                                         phases=phases),
+                        n=body.n, negated=body.negated, warn_terms=warn, use_dense=use_dense, qvecs=qvecs)
+    return {"results": [card(r) for r in resp.results], "total_candidates": resp.total_candidates,
+            "data_last_updated": resp.data_last_updated, "data_stale": resp.data_stale, "queries": queries}
+
+
 def _fallback(notes: list[str]) -> str | None:
     for note in notes:
         if note.startswith("LLM unavailable"):
@@ -101,7 +121,7 @@ def create_app(index=None, llm: Callable | None = None, translate: Callable | No
                simplify_call: Callable | None = None, model_ops=models, warm: bool = False,
                hosts: list[str] = HOSTS) -> FastAPI:
     """`index`, `llm`, `translate`, `simplify_call` and `model_ops` can be replaced (tests use fakes)."""
-    app = FastAPI(title="Clinical Trial Searcher", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="ARIADNE", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)  # blocks DNS-rebinding pages
     state = {"index": index}
     llm_lock, search_lock = threading.Lock(), threading.Lock()  # one Qwen request and one encoder at a time
@@ -155,22 +175,11 @@ def create_app(index=None, llm: Callable | None = None, translate: Callable | No
 
     @app.post("/api/search")
     def search_endpoint(body: SearchIn):
-        profile = PatientProfile(text_en=body.text_en, conditions=body.conditions, biomarkers=body.biomarkers,
-                                 negated=body.negated)
-        queries = profile_queries(profile, extra="both", negation="rule")
-        if not queries:
-            raise HTTPException(400, "nothing to search for")
-        regions = [r for r in body.regions or [] if r in REGIONS] or None
-        phases = [p for p in body.phases or [] if p in PHASES] or None
-        statuses = OPEN_STATUSES + (("closed",) if body.include_closed else ())
-        warn = list(dict.fromkeys(body.conditions + body.biomarkers + body.prior_treatments)) \
-            or default_warn_terms(queries[:1])
         with search_lock:
-            resp = get_index().search(queries, Filters(age=body.age, sex=body.sex, statuses=statuses,
-                                                       regions=regions, phases=phases),
-                                      n=body.n, negated=body.negated, warn_terms=warn)
-        return {"results": [card(r) for r in resp.results], "total_candidates": resp.total_candidates,
-                "data_last_updated": resp.data_last_updated, "data_stale": resp.data_stale, "queries": queries}
+            out = run_search(get_index(), body)
+        if out is None:
+            raise HTTPException(400, "nothing to search for")
+        return out
 
     @app.get("/api/trial/{trial_id}")
     def trial_endpoint(trial_id: str):

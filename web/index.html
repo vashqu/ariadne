@@ -4,15 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Clinical trials in Greece</title>
+  <title>ΑΡΙΑΔΝΗ</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <header class="top">
     <div class="brand">
-      <h1 data-i18n="app.title">Clinical trials in Greece</h1>
-      <p class="tagline" data-i18n="app.tagline"></p>
+      <!-- ARIADNE: the thread winds out of the labyrinth and becomes the first letter. Same name in both languages. -->
+      <h1 class="logo-wrap">
+        <svg class="logo" viewBox="0 0 214 44" role="img" aria-labelledby="logo-name" lang="el">
+          <title id="logo-name">ΑΡΙΑΔΝΗ</title>
+          <g class="maze">
+            <path d="M41.41 17.16A20 20 0 1 0 41.41 26.84"/>
+            <path d="M10.25 17.72A12.5 12.5 0 1 1 10.25 26.28"/>
+            <path d="M25.83 18.79A5 5 0 1 0 25.83 25.21"/>
+          </g>
+          <circle class="thread-end" cx="22" cy="22" r="2.4"/>
+          <path class="thread" d="M22 22H30.75A8.75 8.75 0 0 0 13.25 22H5.75A16.25 16.25 0 0 0 38.25 22H43Q48 22 50 36L60 8L70 36M53.2 27H66.8"/>
+          <path class="letters" d="M80 36V8H88A7 7 0 0 1 88 22H80M103 8V36M111 36L121 8L131 36M114.2 27H127.8M139 36L149 8L159 36ZM167 36V8L185 36V8M193 8V36M211 8V36M193 22H211"/>
+        </svg>
+      </h1>
+      <div class="brand-text">
+        <p class="subtitle" data-i18n="app.title"></p>
+        <p class="tagline" data-i18n="app.tagline"></p>
+      </div>
     </div>
     <div class="controls">
       <div class="seg" role="group" aria-label="Language">
@@ -38,7 +55,7 @@
       <p class="hint" data-i18n="describe.hint"></p>
       <textarea id="description" rows="5" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="20000"
                 data-i18n-placeholder="describe.placeholder" aria-labelledby="describe-title"></textarea>
-      <p class="privacy" data-i18n="privacy.local"></p>
+      <p class="privacy" data-i18n="privacy.local" data-i18n-browser="privacy.browser"></p>
       <div class="actions">
         <button type="button" id="analyse" class="primary" data-i18n="describe.analyse"></button>
         <span id="analyse-status" class="status" role="status" aria-live="polite"></span>
@@ -51,7 +68,7 @@
 
   <footer>
     <p id="freshness"></p>
-    <p data-i18n="footer.ai"></p>
+    <p data-i18n="footer.ai" data-i18n-browser="footer.browser"></p>
     <p><span data-i18n="footer.sources"></span>
       <a href="https://clinicaltrials.gov" rel="noreferrer noopener" target="_blank">ClinicalTrials.gov</a> ·
       <a href="https://euclinicaltrials.eu" rel="noreferrer noopener" target="_blank">EU CTIS</a>

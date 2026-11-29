@@ -2,6 +2,7 @@
 
 - Qwen mode: `hints()` lists what each abbreviation means; ambiguous ones list every reading.
 - Opus-MT mode: `expand()` replaces each resolved abbreviation with its Greek expansion; ambiguous ones stay.
+- No model (static site): `to_english()` replaces resolved abbreviations and the written-out Greek terms with English.
 
 Abbreviations match as whole words, case-sensitive (so lowercase words never match). Latin letters that look Greek
 are read as Greek inside all-caps tokens of a Greek text ("AY" typed with a Latin A and Y is ΑΥ).
@@ -15,6 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .demographics import is_greek
+from .text import strip_accents
 
 GLOSSARY_PATH = Path(__file__).resolve().parent / "glossary_el.md"
 _LOOKALIKE = str.maketrans("ABEHIKMNOPTXYZ", "ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ")
@@ -94,6 +96,76 @@ def expand(text: str, hits: list[Hit]) -> str:
             out += [text[pos:h.start], h.reading.greek]
             pos = h.end
     return "".join(out) + text[pos:]
+
+
+# --- no model (static site, DESIGN §10 step 6): Greek → English with the glossary alone -------------------
+
+FUNCTION_WORDS = ("του", "της", "των", "τον", "το", "τη", "την", "τα", "και", "στο", "στη", "στην", "στον", "στα")
+_FUNCTION_RE = "(?:" + "|".join(FUNCTION_WORDS) + ")"
+
+
+def term_specs(path: Path = GLOSSARY_PATH) -> list[tuple[list[tuple[str, bool]], str]]:
+    """Every written-out Greek term of the glossary → its English reading, longest first: [([(stem, any_ending)],
+    english)]. Words longer than 4 letters keep all but their last 3 letters (at least 3) and match any ending, so
+    `καρδιακής ανεπάρκειας` matches `καρδιακή ανεπάρκεια`. Written-out terms are unambiguous even where the
+    abbreviation is not. The browser builds the same patterns from this list (pages/build.py exports it)."""
+    seen, out = set(), []
+    for entries in load(path).values():
+        for e in entries:
+            words = [w for w in re.findall(r"\w+", e.greek) if not re.fullmatch(_FUNCTION_RE, w)]
+            key = tuple(strip_accents(w.lower()) for w in words)
+            if not words or not e.english or key in seen:
+                continue
+            seen.add(key)
+            spec = []
+            for w in key:
+                if len(w) > 4 and re.fullmatch(r"[α-ως]+", w):
+                    spec.append((w[:max(3, len(w) - 3)], True))
+                else:
+                    spec.append((w, False))
+            out.append((len(" ".join(key)), spec, e.english))
+    return [(spec, en) for _, spec, en in sorted(out, key=lambda x: -x[0])]
+
+
+@lru_cache(maxsize=4)
+def _term_patterns(path: Path = GLOSSARY_PATH) -> list[tuple[re.Pattern, str]]:
+    sep = rf"\W+(?:{_FUNCTION_RE}\W+)?"
+    out = []
+    for spec, english in term_specs(path):
+        parts = ["".join("[σς]" if c in "σς" else c for c in re.escape(stem)) + (r"\w*" if any_end else "")
+                 for stem, any_end in spec]
+        out.append((re.compile(r"(?<!\w)" + sep.join(parts) + r"(?!\w)"), english))
+    return out
+
+
+def to_english(text: str, written_terms: bool = True, path: Path = GLOSSARY_PATH) -> tuple[str, list[str]]:
+    """No-model Greek → mixed text for the English index: resolved abbreviations, then (optionally) the glossary's
+    written-out terms in any grammatical form, replaced by English. Returns (text, what was replaced)."""
+    text = " ".join(text.split())
+    applied: list[str] = []
+    out, pos = [], 0
+    for h in find(text, path):
+        if h.reading:
+            out += [text[pos:h.start], h.reading.english]
+            pos = h.end
+            applied.append(f"{h.abbr} → {h.reading.english}")
+    text = "".join(out) + text[pos:]
+    if written_terms:
+        low = strip_accents(text).lower()
+        if len(low) != len(text):  # can't map positions back (rare): work on the normalized text
+            text = low
+        spans: list[tuple[int, int, str]] = []
+        for pat, english in _term_patterns(path):
+            for m in pat.finditer(low):
+                if not any(m.start() < e and s < m.end() for s, e, _ in spans):
+                    spans.append((m.start(), m.end(), english))
+                    applied.append(f"{text[m.start():m.end()]} → {english}")
+        out, pos = [], 0
+        for s, e, english in sorted(spans):
+            out += [text[pos:s], english]
+            pos = e
+        text = "".join(out) + text[pos:]
+    return text, list(dict.fromkeys(applied))
 
 
 def hints(hits: list[Hit]) -> list[str]:

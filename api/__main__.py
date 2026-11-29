@@ -10,12 +10,12 @@ from .app import create_app
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Clinical Trial Searcher: local web app")
+    ap = argparse.ArgumentParser(description="ARIADNE: local web app")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
     url = f"http://127.0.0.1:{a.port}/"
-    print(f"Clinical Trial Searcher: {url}  (local only; Ctrl+C to stop)")
+    print(f"ARIADNE: {url}  (local only; Ctrl+C to stop)")
     if not a.no_browser:
         threading.Timer(1.5, webbrowser.open, args=[url]).start()
     # access_log off: request lines would show only paths, but nothing about a search should be written anywhere.

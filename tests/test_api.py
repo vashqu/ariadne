@@ -39,7 +39,7 @@ class StubIndex:
     def trial(self, tid):
         return TRIAL if tid == "NCT01" else None
 
-    def search(self, queries, filters, n, negated, warn_terms):
+    def search(self, queries, filters, n, negated, warn_terms, **kw):
         self.calls.append({"queries": queries, "filters": filters, "negated": negated, "warn_terms": warn_terms})
         r = Result(TRIAL, 0.03, 1, 2, "inclusion #1", ["HER2-negative"], [],
                    [Notice("exclusion_mention", "letrozole", "Prior letrozole")])

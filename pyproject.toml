@@ -1,7 +1,7 @@
 [project]
-name = "clinical-trial-searcher"
+name = "ariadne"
 version = "0.1.0"
-description = "Local, privacy-first matcher of patient descriptions to clinical trials in Greece"
+description = "ARIADNE: local, privacy-first matcher of patient descriptions to clinical trials in Greece"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -27,3 +27,4 @@ default-groups = ["dev", "eval"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["parity: browser engine vs Python (~40 s, needs Node and data/index)"]

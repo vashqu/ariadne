@@ -1,6 +1,10 @@
-// Clinical Trial Searcher: local UI (DESIGN §7). Plain JS, no framework, so step 6 can reuse it on GitHub Pages.
-// Privacy (DESIGN §8): the description is only sent in POST bodies to this local server. It is never put in the URL
-// (only #trial=<id> is) and never stored in the browser; localStorage only keeps language, mode and the AI toggle.
+// ARIADNE's page (DESIGN §7). Plain JS, no framework. Two backends with the same JSON:
+// - the local app: the description is only sent in POST bodies to the local server (127.0.0.1);
+// - the static site (<html data-backend="browser">, built by pages/build.py): web/engine/ answers in the browser and
+//   nothing leaves the device; the only requests are for the site's own data files.
+// Privacy (DESIGN §8): the description is never put in the URL (only #trial=<id> is) and never stored in the browser;
+// localStorage only keeps language, mode and the AI toggle.
+const BROWSER = document.documentElement.dataset.backend === 'browser';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -41,7 +45,22 @@ const state = {
 
 // --- server --------------------------------------------------------------------------------------
 
+let engine = null;
+
+async function browserApi(path, body) {
+  engine ||= import('./engine/engine.js').then((m) => m.createBrowserEngine('data/'));
+  engine.catch(() => { engine = null; }); // retry on the next call (e.g. after a network error)
+  const e = await engine;
+  if (path === '/api/status') return e.status();
+  if (path === '/api/parse') return e.parse(body);
+  if (path === '/api/search') return e.search(body);
+  const m = path.match(/^\/api\/trial\/(.+)$/);
+  if (m) return e.trial(decodeURIComponent(m[1]));
+  throw Object.assign(new Error('not available'), { status: 404 });
+}
+
 async function api(path, { body, method } = {}) {
+  if (BROWSER) return browserApi(path, body);
   const opts = { method: method || (body !== undefined ? 'POST' : 'GET'), headers: {} };
   if (opts.method !== 'GET') {
     opts.headers['Content-Type'] = 'application/json';
@@ -81,12 +100,12 @@ async function setLang(lang) {
   prefs.set('lang', lang);
   try { state.strings = await (await fetch(`locales/${lang}.json`)).json(); } catch { state.strings = {}; }
   document.documentElement.lang = lang;
-  document.title = t('app.title');
+  document.title = `ΑΡΙΑΔΝΗ · ${t('app.title')}`;
   renderAll();
 }
 
 function applyStatic() {
-  for (const el of $$('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of $$('[data-i18n]')) el.textContent = t((BROWSER && el.dataset.i18nBrowser) || el.dataset.i18n);
   for (const el of $$('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
   for (const el of $$('[data-i18n-aria]')) el.setAttribute('aria-label', t(el.dataset.i18nAria));
   for (const b of $$('[data-lang]')) b.setAttribute('aria-pressed', b.dataset.lang === state.lang);
@@ -154,7 +173,7 @@ function renderFreshness() {
   const p = $('#freshness');
   const s = state.status;
   if (s === undefined) { p.textContent = ''; return; }
-  if (!s) { p.textContent = t('error.server'); p.className = 'warn'; return; }
+  if (!s) { p.textContent = t(BROWSER ? 'error.data' : 'error.server'); p.className = 'warn'; return; }
   const dates = s.data_fetched_at || {};
   p.className = s.data_stale ? 'warn' : '';
   p.replaceChildren(
@@ -299,7 +318,7 @@ function formFrom(r, askedLlm) {
     prior_treatments: [...p.prior_treatments], stage: p.stage || '', ecog: p.ecog, prior_lines: p.prior_lines,
     phases: [], include_closed: false,
     sources: r.sources, language: r.language, glossary: r.glossary, mode: r.mode, fallback: r.fallback,
-    aiSkipped: state.llmOn && !askedLlm,
+    aiSkipped: state.llmOn && !askedLlm && !BROWSER,
   };
 }
 
@@ -307,7 +326,8 @@ function formFrom(r, askedLlm) {
 
 function sourceBadge(field) {
   const src = state.form?.sources?.[field];
-  const key = { regex: 'source.text', dictionary: 'source.text', llm: 'source.ai', rule: 'source.rule', 'opus-mt': 'source.mt' }[src];
+  const key = { regex: 'source.text', dictionary: 'source.text', llm: 'source.ai', rule: 'source.rule', 'opus-mt': 'source.mt',
+    glossary: 'source.glossary' }[src];
   return key ? h('span', { class: `badge src-${src}` }, t(key)) : null;
 }
 
@@ -343,21 +363,24 @@ function renderReview() {
   if (f.aiSkipped) notes.push(t('review.ai_off_unavailable'));
   if (f.fallback) notes.push(t(`review.fallback_${f.fallback}`));
   if (f.mode === 'no-llm') notes.push(t('review.no_llm_fields'));
+  if (f.mode === 'no-model') notes.push(t('review.no_model_fields'));
+  const noModel = f.mode === 'no-model';
 
   const numInput = (key, attrs) => h('input', { type: 'number', inputmode: 'numeric', value: num(f[key]), ...attrs,
     oninput: (e) => { f[key] = e.target.value === '' || !e.target.validity.valid ? null : Number(e.target.value); } });
 
   sec.replaceChildren(
     h('h2', { id: 'review-title' }, h('span', { class: 'step' }, '2'), ' ', t('review.title')),
-    h('p', { class: 'hint' }, t('review.hint')),
+    h('p', { class: 'hint' }, t(noModel ? 'review.hint_browser' : 'review.hint')),
     notes.map((n) => h('p', { class: 'note' }, n)),
     h('div', { class: 'field' },
-      h('label', { for: 'text-en', class: 'label' }, t(f.language === 'el' ? 'review.translation' : 'review.text'), ' ',
+      h('label', { for: 'text-en', class: 'label' }, t(f.language === 'el' && !noModel ? 'review.translation' : 'review.text'), ' ',
         sourceBadge('text_en')),
       h('textarea', { id: 'text-en', rows: 4, autocomplete: 'off', spellcheck: 'false', value: f.text_en,
         oninput: (e) => { f.text_en = e.target.value; } }),
-      f.language === 'el' ? h('p', { class: 'hint' }, t('review.translation_hint')) : null),
-    f.glossary?.length ? h('details', { class: 'glossary' }, h('summary', {}, t('review.glossary', { n: f.glossary.length })),
+      f.language === 'el' ? h('p', { class: 'hint' }, t(noModel ? 'review.search_text_hint' : 'review.translation_hint')) : null),
+    f.glossary?.length ? h('details', { class: 'glossary' }, h('summary', {},
+      t(noModel ? 'review.glossary_terms' : 'review.glossary', { n: f.glossary.length })),
       h('ul', {}, f.glossary.map((g) => h('li', {}, g)))) : null,
     h('div', { class: 'row' },
       h('div', { class: 'field small' }, h('label', { for: 'age', class: 'label' }, t('review.age'), ' ', sourceBadge('age')),
@@ -549,6 +572,7 @@ function contactList(contacts) {
 function simplifyBlock(tr) {
   const key = `${tr.trial_id}|${state.lang}`;
   const s = state.summaries[key];
+  if (BROWSER) return null; // AI summaries need the local app's model
   if (!llmActive()) return state.mode === 'patient' ? h('p', { class: 'hint' }, t('detail.simplify_needs_ai')) : null;
   if (!s) return h('button', { type: 'button', onclick: () => doSimplify(tr.trial_id) }, t('detail.simplify'));
   if (s.loading) return h('p', { class: 'status busy' }, t('detail.simplifying'));
@@ -611,7 +635,7 @@ function renderDetail() {
       h('span', { class: `badge status-${tr.status_tag}` }, t(`status.${tr.status_tag}`)), ' ',
       phaseLabel(tr.phase, tr.study_type), ' · ', ids, ' · ', t('detail.last_updated', { date: tr.last_updated || '?' })),
     isGreekUI() ? h('p', { class: 'lang-note' }, t(greek ? 'detail.official_greek' : hasGreek ? 'detail.showing_english' : 'detail.english_only')) : null,
-    h('p', { class: 'note' }, t('detail.verify')),
+    h('p', { class: 'note' }, t(BROWSER ? 'detail.verify_browser' : 'detail.verify')),
     tr.status_conflict ? h('p', { class: 'warn' }, t('flag.status_conflict')) : null,
     h('section', {}, h('h3', {}, t('detail.summary')), h('p', {}, L('summary') || '—'),
       !clinician && phaseExplain(tr.phase, tr.study_type) ? h('p', { class: 'hint' }, phaseExplain(tr.phase, tr.study_type)) : null,
@@ -655,6 +679,7 @@ function init() {
   for (const b of $$('[data-mode]')) b.addEventListener('click', () => {
     state.mode = b.dataset.mode; prefs.set('mode', state.mode); renderAll(); });
   $('#llm-button').addEventListener('click', openLlmDialog);
+  $('#llm-button').hidden = BROWSER; // the search pack (step 6c) will use this button on the static site
   $('#analyse').addEventListener('click', analyse);
   $('#description').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) analyse(); });
   $('#detail').addEventListener('click', (e) => { if (e.target.id === 'detail') closeDetail(); });

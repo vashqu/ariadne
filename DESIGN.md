@@ -1,4 +1,4 @@
-# Clinical Trial Searcher — Design
+# ARIADNE — Design
 
 A local, privacy-first tool that matches a patient description (written in Greek or English) to clinical trials running in Greece. Anyone can clone it and run it for free. A later version will run entirely in the browser on GitHub Pages.
 
@@ -232,26 +232,65 @@ Retrieval. Every run uses age/sex filters from the original Greek and multi-quer
 - **Negation in queries:** removing negated findings with the rule detector changes nDCG@10 by −0.005 to +0.013 across the runs (means, too small to matter). Removing whole clauses that contain Qwen's negated findings ("negation llm") loses relevant trials on the hand-written queries (Recall@100 0.967), so the rule detector does the removal.
 - **Judging coverage:** the hand-written-query pool was extended with the top 10 of the step-4 runs (`run_parse --pool`, 101 new pairs, 817 in total, graded by the native speaker). 75% of the shipped run's top 10 is judged, vs 78% for step 3; unjudged results count as not relevant. The new grades lowered step 3's score from 0.703 to 0.686 (more known relevant trials).
 
-Metrics: nDCG@10 (graded, as in official TREC) and Recall@100 (main measure: the gap between A and B), plus P@10. P@10 and Recall@100 count eligible trials only. Every difference from the baseline has a 95% paired bootstrap interval over topics: an interval that excludes 0 is a real difference. Translation quality: chrF against the English original, and medical term preservation (the share of the 10 rarest corpus terms of the original that survive the round trip). Field extraction accuracy: per-field correct / labelled and list precision / recall on `evals/profiles_gold.md` (above). Plus a hand-written set of 31 Greek queries against the real Greek corpus (`evals/greek_queries.md`, reviewed by a native speaker): 15 **colloquial patient descriptions** and 16 in **clinician shorthand/abbreviations** (`ΜΜΚΠ`, `ΧΜΘ`, `ΣΔ2`, etc.). The top 10 open trials from 4 step-3 runs and the step-4 parser runs are pooled into `evals/greek_judgments.md` (817 pairs) and graded by the native speaker on the TREC scale; `python -m evals.greek_queries eval` then scores every translator, split by query type.
+**Step 6a: the browser version** (`evals/run_browser.py`, report `evals/reports/2026-11-29-browser.md`). Everything as the static site would run it: no LLM, regex age/sex/region, rule negation, queries "both". 8-bit models are the exact ONNX files the browser would load (Transformers.js 3.7.6 conversion settings), run with greedy decoding: Transformers.js accepts `num_beams` but keeps only the top token at each step.
+
+| Run (nDCG@10) | Download | Hand-written queries | TREC Greek | TREC English |
+|---|---|---|---|---|
+| Reference: local no-LLM mode (Opus-MT float32, 4 beams + MedCPT float32) | — | 0.707 | 0.466 | 0.504 |
+| **Search pack: Opus-MT big 8-bit + MedCPT 8-bit (chosen)** | 411 MB | **0.711** | 0.441 | 0.481 |
+| Opus-MT big 8-bit only (no MedCPT) | 301 MB | 0.620 | 0.414 | — |
+| Small pack: Opus-MT grk-en 8-bit + MedCPT 8-bit | 179 MB | 0.665 | 0.412 | — |
+| **No model: glossary abbreviations + written-out terms (default)** | 0 | **0.499** | 0.211 | 0.484 (BM25) |
+| No model: glossary abbreviations only | 0 | 0.459 | 0.197 | — |
+| No model: Greek as typed | 0 | 0.378 | 0.202 | — |
+
+- **Without a model, Greek search is about half as good** (TREC 0.21 vs 0.44; the TREC pool is deep, so this gap is reliable). The index is English, so Greek text only matches through the glossary, drug names, codes and numbers. Matching the glossary's written-out Greek terms in any grammatical form (`καρδιακής ανεπάρκειας` → heart failure) lifts the hand-written queries from 0.378 to 0.499 and Recall@100 from 0.53 to 0.84. The no-model runs' top 10 was added to the judging sheet (182 pairs) and graded: 81–85% of it is now judged (it was 38–52%), which raised its score only slightly (0.483 → 0.499).
+- **The search pack matches the local app on the hand-written queries** (+0.004, −0.026 to +0.039) and is slightly lower on TREC Greek (−0.025, −0.039 to −0.011). 4 beams was not better than greedy (0.685 / 0.447), so no custom beam search is needed. MedCPT is worth its 110 MB for Greek (−0.088 without it, −0.161 to −0.025). The small translator is weaker (chrF 56 vs 63; TREC −0.054, real).
+- **MedCPT 8-bit vs float32:** −0.023 nDCG@10 on English TREC (real); per-channel quantization might recover it at the same size (not tried).
+- **Speed, one thread** (GitHub Pages can't send the headers multi-threaded WebAssembly needs), onnxruntime-web 1.31.1: on a current Android phone (Firefox, 8 cores) reading the open-trial records takes 20 ms, BM25 0.2 ms and the vector scores 30 ms per query; MedCPT 154 ms per query (0.5 s per description), Opus-MT big 2.1 s per description (2.5 s at most), loading the pack into memory 16 s. The phone matched a 16 GB M-series Mac running the same engine.
+
+Metrics: nDCG@10 (graded, as in official TREC) and Recall@100 (main measure: the gap between A and B), plus P@10. P@10 and Recall@100 count eligible trials only. Every difference from the baseline has a 95% paired bootstrap interval over topics: an interval that excludes 0 is a real difference. Translation quality: chrF against the English original, and medical term preservation (the share of the 10 rarest corpus terms of the original that survive the round trip). Field extraction accuracy: per-field correct / labelled and list precision / recall on `evals/profiles_gold.md` (above). Plus a hand-written set of 31 Greek queries against the real Greek corpus (`evals/greek_queries.md`, reviewed by a native speaker): 15 **colloquial patient descriptions** and 16 in **clinician shorthand/abbreviations** (`ΜΜΚΠ`, `ΧΜΘ`, `ΣΔ2`, etc.). The top 10 open trials from 4 step-3 runs, the step-4 parser runs and the step-6a no-model runs are pooled into `evals/greek_judgments.md` (999 pairs, 142 still to grade) and graded by the native speaker on the TREC scale; `python -m evals.greek_queries eval` then scores every translator, split by query type.
 
 ## 7. UI
 
-FastAPI (`localhost`) + plain HTML/JS (no framework), so the frontend can be reused on GitHub Pages.
+The local app is FastAPI on `127.0.0.1` with plain HTML/JS and no framework, so step 6 can reuse the frontend on GitHub Pages. Run it with `uv run python -m api`.
+
+**Name and logo:** ARIADNE, after Ariadne's thread through the labyrinth. The header shows **ΑΡΙΑΔΝΗ** in both languages. The logo is an inline SVG: the thread winds out of a three-ring labyrinth and becomes the first Α. It uses the page's colour tokens, so it follows light and dark mode. `web/favicon.svg` is the labyrinth alone. No external fonts or images.
+
+**Flow: analyse, then search.** Nothing is searched until the user has seen the fields.
+1. **Describe:** free text in Greek or English → `POST /api/parse`.
+2. **Review:** the fields filled in from the description. Each field shows a badge for where it came from: from the text (regex), AI, rule, glossary or Opus-MT. A note says when the AI was off, unavailable or gave an unusable answer, and what was used instead. Only what is shown here is searched (`POST /api/search`).
+   - Patient mode: translation (editable), glossary expansions used, age, sex, region, conditions, findings stated as absent. Biomarkers and prior treatments are still searched and listed in one line.
+   - Clinician mode adds biomarkers, prior treatments, stage, ECOG and prior lines. Stage, ECOG and prior lines are shown but are not filters.
+   - "More filters": phase and closed trials.
+3. **Results:** up to 20 cards with status, phase, ages, sex, regions, the registry summary, "Matches: …", data-quality flags and neutral notices. Clinician mode adds BM25 rank, vector rank, best field and RRF score, plus the list of queries that were run.
 
 **Patient / clinician toggle:** the API returns full data and the frontend decides what to show.
 
 | | Patient | Clinician |
 |---|---|---|
-| Input | Age, sex, condition, region | + biomarkers, stage, ECOG, prior lines of therapy |
-| Summary | Plain-language overview (labeled), phase explained | Phase, design, arms/interventions, sponsor |
-| Eligibility | Key trial requirements (from registry); verbatim criteria always accessible | Full lists, matched terms highlighted |
-| Why it matched | "Matches: breast cancer, Attica" | BM25 rank, vector rank, RRF score |
+| Review fields | Age, sex, region, conditions, absent findings | + biomarkers, prior treatments, stage, ECOG, prior lines |
+| Summary | Registry summary, phase explained in plain words; optional AI summary | Registry summary; sponsor, study type, healthy volunteers |
+| Eligibility | "Key trial requirements (from the registry)": first 5 inclusion and exclusion criteria, all on demand | Full lists, matched terms highlighted |
+| Why it matched | "Matches: breast cancer · site in Attica" | + BM25 rank, vector rank, best field, RRF score, queries |
 
-**Regulatory boundary (EU MDR / MDCG 2019-11) & AI transparency:** this is strictly an information retrieval tool over public registries, not clinical decision support or eligibility determination. The UI never displays an eligibility verdict (avoiding phrasing like *"you qualify / may not qualify"*); it shows neutral labels (*"Key trial requirements (from registry)"*, *"Term mentioned in exclusion criteria — verify with trial text"*). It explicitly states that retrieval, parsing, and any machine translation use AI and must always be verified by the user together with a doctor against the official registry.
+**Language:** the interface switches between Greek and English (`web/locales/strings.md` → `el.json` / `en.json`, every Greek row reviewed by a native speaker; an unreviewed row falls back to English). In the Greek interface, the trial text is the official Greek registry text when CTIS has it, with a toggle to the English text and a note saying which one is shown. Trials with English text only carry an "Available in English only" badge.
 
-**Data freshness:** `manifest.json` stores `data_fetched_at`, the time each registry was last downloaded, plus `built_at` for the index build. The UI shows `Data last updated: YYYY-MM-DD` from **`data_fetched_at`** (the oldest of the two sources), not from `built_at`: rebuilding the index from old data must not make the data look fresh. A staleness warning appears when the data is more than 30 days old.
+**AI summary (optional, both modes):** "Simplify with AI" asks Qwen (`POST /api/simplify`) for three short answers in the interface language: what is studied, who the study is looking for, what taking part involves. It is built from the English registry text only; no patient text is sent. It never says whether the reader is eligible. The box is headed, in the interface language, as AI text that may contain errors or omissions, with the registry text below as the reference. Summaries are cached by trial, last-updated date, language and prompt version. Qwen 4B's Greek has occasional grammar errors.
 
-**Trial detail view:** title, status, phase, last-updated date, Greek sites, contacts, mode-specific details. It always has links to the original registry: ClinicalTrials.gov and/or EU CTIS, both when the trial is in both. Verbatim official registry text is always accessible alongside any plain-language or machine-translated view. A notice says retrieval is AI-assisted and to verify against the official registry with a doctor. Detail data loads from our local copy, so the registry never learns which trial a user looks at until they click through.
+**AI model button:** shows on / off / not available. The dialog compares with and without AI, downloads the model with a progress bar (Ollama `/api/pull`; only the model name is sent), removes it, and links to Ollama when Ollama isn't running. Without AI the app still works: glossary + Opus-MT translation and rule-based negation.
+
+**Regulatory boundary (EU MDR / MDCG 2019-11) & AI transparency:** this is strictly an information retrieval tool over public registries, not clinical decision support or eligibility determination. The UI never displays an eligibility verdict (avoiding phrasing like *"you qualify / may not qualify"*); it shows neutral labels (*"Key trial requirements (from registry)"*, *"Term mentioned in exclusion criteria — verify with trial text"*). A banner on every page, the footer, the review step and the detail view state that retrieval, parsing, translation and summaries use AI and must always be verified against the official registry together with a doctor.
+
+**Data freshness:** `manifest.json` stores `data_fetched_at`, the time each registry was last downloaded, plus `built_at` for the index build. The footer shows `Data last updated: YYYY-MM-DD` from **`data_fetched_at`** (the oldest of the two sources), not from `built_at`: rebuilding the index from old data must not make the data look fresh. A staleness warning appears when the data is more than 30 days old.
+
+**Trial detail view:** an overlay with title, status, phase, registry IDs, last-updated date, summary, conditions, interventions, ages, sex, requirements or full criteria (matched terms highlighted), notices, Greek sites grouped by region, contacts (phone and email links) and links to the original registry: ClinicalTrials.gov and/or EU CTIS, both when the trial is in both. A notice says retrieval is AI-assisted and to verify against the official registry with a doctor. Detail data loads from our local copy, so the registry never learns which trial a user looks at until they click through.
+
+**Search pack on the static site (step 6c):** the AI button becomes "Search pack" (on / off / not downloaded).
+- **Prompt, never pushy:** an inline note in the review step, shown only for Greek descriptions while no pack is loaded; no pop-up. It explains the trade-off in plain words: without the pack only abbreviations and some common medical terms are understood, so relevant trials can be missed; the pack translates the description and understands its medical meaning on this device; nothing typed is sent anywhere; it is a 411 MB download (better on Wi-Fi) and only the model files are fetched, from Hugging Face. Buttons: **Use for this visit**, **Save in this browser**, **Not now**. "Not now" hides the note (remembered as a preference, like the language).
+- **Use for this visit:** the files are kept in memory only, so nothing stays on the device; they are downloaded again on the next visit.
+- **Save in this browser:** the files go into the browser's storage (Cache API) after the free space is checked; the site asks the browser to keep them (`navigator.storage.persist()`), otherwise the browser may clear them when space runs low. The panel then shows "Saved in this browser · 411 MB" with a **Delete** button (with confirmation) that removes the files.
+- Download with a progress bar and cancel; every file's SHA-256 is checked before use.
 
 **Shareable link:** `#trial=<id>` in the URL. The patient description is **never** put in the URL.
 
@@ -261,6 +300,8 @@ FastAPI (`localhost`) + plain HTML/JS (no framework), so the frontend can be reu
 - The patient description is processed only on the device (localhost or in-browser).
 - Model files come from pinned sources. Downloading a model never sends user text.
 - The description is never put in URLs, logs or the browser history.
+- On the static site, search and the optional models run in the browser. GitHub sees the visitor's IP address and which shard files load, never the description or which trial is opened (whole-shard bundles, `#trial=<id>` stays in the browser). Hugging Face sees the IP address and that the search pack was downloaded, never any text. The Content-Security-Policy is set in the page (Pages can't send headers).
+- How the local app enforces this: it listens on `127.0.0.1` only and refuses other host names (DNS rebinding); `POST`/`DELETE` must be JSON, so another site can't submit a form to it; the page has no `<form>`; a strict Content-Security-Policy allows only this server; `no-store` on API responses; `Referrer-Policy: no-referrer`; request logging is off. The browser stores only the language, mode and AI setting.
 
 ## 9. Storage and repository layout
 
@@ -287,8 +328,12 @@ index/     build.py                                              → data/index/
 core/      text.py (tokenizer), embed.py, bm25.py, search.py, negation.py,
            schema.py + schema.json (PatientProfile), parse.py, demographics.py (age/sex/region regex),
            glossary.py + glossary_el.md, translate.py (Opus-MT, Ollama client)
-api/       FastAPI: /parse, /search, /trial/{id}
-web/       index.html, app.js, styles.css, locales/{el,en}.json
+api/       app.py (FastAPI: /status, /parse, /search, /trial/{id}, /simplify, /model), simplify.py, models.py (Ollama), locales.py
+web/       index.html, app.js, styles.css, favicon.svg, locales/strings.md → {el,en}.json
+web/engine/  the search engine in JavaScript for the static site (text, negation, demographics, glossary, parse,
+           search, engine.js = the /api answers); web/vendor/snowball/ English + Greek stemmers (official, BSD)
+pages/     build.py (static site → _site/, with data/lexicon.json exported from the Python modules),
+           parity.py (Python's answers for the JavaScript engine; tests/test_engine_parity.py)
 evals/     TREC topics + Greek translations, hand-written queries + grades, profiles_gold.md, run_eval.py, run_parse.py, reports
 ```
 
@@ -298,10 +343,17 @@ evals/     TREC topics + Greek translations, hand-written queries + grades, prof
 2. **Index + search core**, tested from the command line
 3. **Eval harness:** runs A–D
 4. **Parsing:** Qwen 4B + Pydantic vs the no-LLM fallback (incl. LLM vs no-LLM negation). Done (§5, §6)
-5. **FastAPI + HTML UI** with both toggles, detail view and LLM on/off
+5. **FastAPI + HTML UI** with both toggles, detail view and LLM on/off. Done (§7)
 6. **GitHub Pages:** JS search over the same index files, in-browser models
 
-### Static deployment reality check (Step 6)
-- **Index size (to decide):** the data has 5,802 trials, 1,006 of them open. With 768-dimension MedCPT vectors and about 3 chunks per trial, the vectors are ~13 MB int8 for all trials, or ~2.3 MB for open trials only. The status shards let the site load `open` first and fetch `closed` only on demand. Measured (step 2): `open` = vectors.i8 1.7 MB, bm25.json 1.1 MB, **trials.json 8.5 MB**; `closed` = 7.7 MB / 3.8 MB / **24 MB**. The trial records, not the vectors, are the big part. For the web they should be split into a small result-card file plus per-trial detail files loaded on click.
-- **In-browser models & WebGPU:** Running MedCPT's query encoder in the browser requires a quantized ONNX (`q8`) export for `transformers.js`, and Qwen 4B requires WebGPU (still uneven on mobile browsers and older laptops). The **zero-model path** (BM25 + region/age/sex filters + curated Greek glossary) must therefore work cleanly standalone on mobile.
-- **Automated refresh:** a scheduled GitHub Action (e.g. weekly) should re-download, rebuild and publish the static index so `data_fetched_at` stays current. **CTIS may block cloud servers** (it returned 403 Forbidden once during development), so the refresh must tolerate a CTIS failure: keep the last good CTIS data, still refresh ClinicalTrials.gov, and show each source's own date.
+### Step 6: static site on GitHub Pages (decided 2026-11-29, measured in §6 step 6a)
+
+- **Hosting:** the repository is public and the site is served by GitHub Pages, so anyone can check the privacy claims in the code.
+- **Trial data: one bundle per status shard.** `open` (1,006 trials) loads in full, about 3.7 MB compressed (records 2.3 MB, BM25 0.4 MB, int8 vectors 1.7 MB); `closed` (~12 MB) only when "include closed trials" is ticked. No per-trial detail files: GitHub's server logs would show which trial files each visitor opened, which reveals health interests.
+- **Search code: a JavaScript port of `core/`** (tokenizer, BM25, int8 vectors, RRF, filters, matched terms, notices, negation, age/sex/region regex, glossary including written-out terms). Python exports the expected output for every eval query and a Node test checks that the JavaScript gives identical rankings and fields. The same `web/` page calls the local API when served by the app and the in-browser engine on Pages.
+- **Default: no model**, with glossary matching of written-out Greek terms.
+- **Optional search pack, 411 MB:** Opus-MT `tc-big-el-en` 8-bit (encoder 137 MB + merged decoder 164 MB, greedy decoding) and the MedCPT query encoder 8-bit (110 MB), run by Transformers.js / onnxruntime-web (WebAssembly, one thread). Exported with the Transformers.js 3.7.6 conversion settings; the `tc-big-el-en` checkpoint needs its shared embeddings restored before export (transformers 4.x copies the stale `lm_head` into them, which gives gibberish). Hosted on Hugging Face at pinned revisions; the SHA-256 of every file is pinned in the site and checked after download. The conversion script will live in the repository.
+- **Pack storage, the user's choice** (UI in §7): use it for this visit only (kept in memory, gone when the tab closes, downloaded again next time), or save it in this browser for future searches (with a delete button).
+- **Weekly refresh:** a scheduled GitHub Action downloads both registries, rebuilds the index and deploys the site. The last good CTIS download and the embedding cache are kept as GitHub Release assets. If CTIS blocks the job (it returned 403 once during development), the last good CTIS data is kept, ClinicalTrials.gov is still refreshed, and the footer shows each source's date. GitHub disables scheduled workflows after 60 days without repository activity, so the job needs a keep-alive. EMA's reuse and attribution terms for CTIS data must be checked before launch.
+- **Order:** 6a eval (done) → 6b JavaScript engine + parity tests, no-model site → 6c search pack → 6d refresh Action + Pages → 6e (later) Qwen on WebGPU, desktop only.
+- **6b, done:** `web/engine/` ports the tokenizer, BM25, int8 vectors, RRF, filters, matched terms, notices, negation, age/sex/region and the glossary (abbreviations + written-out terms); `core/parse.parse_no_model` is the Python reference of the no-model parser. `python -m pages.build` writes `_site/`: the same page in browser mode, the index shards and `data/lexicon.json`, every word list exported from Python (stopwords, biomarkers, negation triggers, glossary, city dictionary), so the two engines share their data. The stemmers are the official Snowball JavaScript output (3.2.0; English and Greek are unchanged since the Python package's 3.1.1). **Parity:** `tests/test_engine_parity.py` runs ~300 descriptions (eval sets + edge cases), 453 searches (incl. the labelled profiles, for notices), every criterion of the open trials and every word of the index through both engines: all identical, including scores (BM25 is computed in float32 exactly as numpy does) and ties. Searches with MedCPT vectors (step 6c) gave the same top 20 on 8 of 8 tests. On a Mac: parse < 1 s, the first search 0.1 s (loads the open shard), then 10 ms.
