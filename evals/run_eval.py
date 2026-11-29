@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.bm25 import BM25Shards
+from core.demographics import age_sex, sentences
 from core.negation import detect
 from core.search import Filters, SearchIndex
 
@@ -72,64 +73,6 @@ RUNS = {
 }
 ENGLISH_DEFAULT = ["A", "A-bm25", "A-dense", "A-float", "A-neg", "A-filter", "A-multi"]
 
-# --- age / sex from the description (TREC topics state them in the first sentence) ---------------
-
-_AGE = re.compile(r"\b(\d+(?:\.\d+)?)\s*-?\s*(year|yr|y/o|yo|y\.o\.|month|week|day)s?\b(?:[- ]old)?", re.I)
-_AGE_SEX = re.compile(r"^\D{0,20}?\b(\d+)\s*(?:yo|y/o)?\s*([MF])\b")  # "48 M with...", "74M hx of", "22yo F"
-_FEMALE = re.compile(r"\b(woman|female|girl|lady|she|her|mother|pregnant)\b", re.I)
-_MALE = re.compile(r"\b(man|male|boy|gentleman|he|his|him)\b", re.I)
-# Greek, matched on accent-free lowercase text: "45 ετών", "5 μηνών"; "Γυναίκα", "η ασθενής", "Αγόρι", "Άρρεν".
-_AGE_EL = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(ετων|ετουσ|ετους|χρονων|μηνων|εβδομαδων|ημερων)\b")
-_FEMALE_EL = re.compile(r"\b(γυναικα|θηλυ|κοριτσι|κοπελα|εγκυοσ|εγκυος|η ασθενησ|η ασθενης|η μητερα μου|η γιαγια μου)\b")
-_MALE_EL = re.compile(r"\b(ανδρασ|ανδρας|ανδρα|αρρεν|αγορι|ο ασθενησ|ο ασθενης|αγροτησ|αγροτης|πατερασ μου|πατερας μου|"
-                      r"ο αντρασ μου|ο αντρας μου|ο γιοσ μου|ο γιος μου)\b")
-_SEX_ABBR_EL = re.compile(r"^\s*([αγ])\s*,?\s*\d+\s*ετων")  # clinician notes: "Α 64 ετών" / "Γ 58 ετών"
-
-
-def age_sex(description: str) -> tuple[float | None, str | None]:
-    """Age and sex as stated in an English or Greek description (TREC states them in the first sentence)."""
-    head = description[:200]  # Greek if most letters are Greek ("β-hCG" in English text must not count)
-    if len(re.findall(r"[α-ωά-ώΑ-ΩΆ-Ώ]", head)) > len(re.findall(r"[a-zA-Z]", head)):
-        return _age_sex_el(description)
-    age = sex = None
-    if m := _AGE_SEX.search(description):
-        return float(m.group(1)), "male" if m.group(2) == "M" else "female"
-    if m := _AGE.search(description):
-        unit = m.group(2).lower()
-        div = {"month": 12, "week": 52, "day": 365}.get(unit, 1)
-        age = float(m.group(1)) / div
-    head = description[:300]
-    f, mm = _FEMALE.search(head), _MALE.search(head)
-    if f and (not mm or f.start() < mm.start()):
-        sex = "female"
-    elif mm:
-        sex = "male"
-    return age, sex
-
-
-def _age_sex_el(description: str) -> tuple[float | None, str | None]:
-    from core.text import strip_accents
-
-    low = strip_accents(description).lower()
-    age = sex = None
-    if m := _AGE_EL.search(low):
-        div = {"μηνων": 12, "εβδομαδων": 52, "ημερων": 365}.get(m.group(2), 1)
-        age = float(m.group(1).replace(",", ".")) / div
-    if m := _SEX_ABBR_EL.match(low):
-        return age, "male" if m.group(1) == "α" else "female"
-    head = low[:300]
-    f, mm = _FEMALE_EL.search(head), _MALE_EL.search(head)
-    if f and (not mm or f.start() < mm.start()):
-        sex = "female"
-    elif mm:
-        sex = "male"
-    return age, sex
-
-
-def sentences(description: str) -> list[str]:
-    return [s for s in re.split(r"(?<=[.!?])\s+", description) if len(s.split()) >= 3]
-
-
 # --- running ---------------------------------------------------------------------------------------
 
 _GREEK_HEAD = re.compile(r"^(\S+)\s*·\s*reviewed:\s*(yes|no)\s*$", re.I)
@@ -161,7 +104,6 @@ def run(spec: RunSpec, index: SearchIndex, topics: dict[str, str], qrels, log=pr
         from .translate import translate_all
 
         texts = translate_all(spec.translator, texts, log)
-    per_topic = {}
     queries_all, negated_all, filters_all = [], [], []
     for tid, t, orig in zip(ids, texts, originals):
         neg = detect(t) if spec.negation else None
@@ -173,19 +115,30 @@ def run(spec: RunSpec, index: SearchIndex, topics: dict[str, str], qrels, log=pr
         age, sex = age_sex(orig) if spec.filters else (None, None)
         filters_all.append(Filters(age=age, sex=sex, statuses=statuses))
 
-    # Encode every query once, in batches.
-    flat = [q for qs in queries_all for q in qs]
-    qvecs_flat = index.encoder.encode(flat) if spec.dense else None
-    start = 0
-    t0 = time.time()
-    for tid, t, qs, neg, f in zip(ids, texts, queries_all, negated_all, filters_all):
+    named = {tid: (q, f, n) for tid, q, f, n in zip(ids, queries_all, filters_all, negated_all)}
+    per_topic = run_queries(spec.name, index, named, qrels, log, bm25=spec.bm25, dense=spec.dense,
+                            use_float=spec.use_float)
+    for tid, t in zip(ids, texts):
+        per_topic[tid] = {"query": t, **per_topic[tid]}
+    return per_topic
+
+
+def run_queries(name: str, index: SearchIndex, topics: dict[str, tuple[list[str], Filters, list[str]]], qrels,
+                log=print, bm25: bool = True, dense: bool = True, use_float: bool = False) -> dict[str, dict]:
+    """Search and score prepared inputs: {topic id: (queries, filters, negated findings)}."""
+    ids = list(topics)
+    flat = [q for tid in ids for q in topics[tid][0]]
+    qvecs_flat = index.encoder.encode(flat) if dense else None  # every query once, in batches
+    start, t0, per_topic = 0, time.time(), {}
+    for tid in ids:
+        qs, f, neg = topics[tid]
         qv = qvecs_flat[start:start + len(qs)] if qvecs_flat is not None else None
         start += len(qs)
-        resp = index.search(qs, f, k=100, n=N_RESULTS, negated=neg, use_bm25=spec.bm25, use_dense=spec.dense,
-                            use_float=spec.use_float, qvecs=qv, explain=False)
+        resp = index.search(qs, f, k=100, n=N_RESULTS, negated=neg, use_bm25=bm25, use_dense=dense,
+                            use_float=use_float, qvecs=qv, explain=False)
         ranked = [r.trial["trial_id"] for r in resp.results]
-        per_topic[tid] = {"query": t, "ranked": ranked, **metrics.score_topic(ranked, qrels.get(tid, {}))}
-    log(f"[eval] {spec.name}: {len(ids)} topics in {time.time() - t0:.1f}s")
+        per_topic[tid] = {"ranked": ranked, **metrics.score_topic(ranked, qrels.get(tid, {}))}
+    log(f"[eval] {name}: {len(ids)} topics in {time.time() - t0:.1f}s")
     return per_topic
 
 

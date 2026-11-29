@@ -1,8 +1,9 @@
 import math
 
 from evals import metrics
-from evals.run_eval import age_sex, load_greek
-from evals.translate import _split_sentences
+from core.demographics import age_sex
+from evals.run_eval import load_greek
+from core.translate import split_sentences as _split_sentences
 
 
 def test_ndcg_perfect_and_empty():

@@ -22,6 +22,7 @@ from .bm25 import BM25Shards
 
 INDEX_DIR = Path(__file__).resolve().parent.parent / "data" / "index"
 RRF_K = 60
+COMMON_IDF = 1.2  # idf below this = the word is in more than ~30% of trials (BM25 idf, log(1 + (N - df + .5) / (df + .5)))
 STALE_DAYS = 30
 OPEN_STATUSES = ("recruiting", "not_yet_recruiting")
 
@@ -145,6 +146,7 @@ class SearchIndex:
         self.manifest = json.loads((index_dir / "manifest.json").read_text())
         self.dim = self.manifest["embedding"]["dim"]
         self._shards: dict[str, Shard] = {}
+        self._by_id: dict[str, dict[str, dict]] = {}
         self._encoder = None
 
     def shard(self, name: str) -> Shard:
@@ -162,6 +164,15 @@ class SearchIndex:
 
             self._encoder = QueryEncoder()
         return self._encoder
+
+    def trial(self, trial_id: str) -> dict | None:
+        """One trial record by id, open shard first (the closed one is only loaded when needed)."""
+        for name in sorted(self.manifest["shards"], key=lambda n: n != "open"):
+            if name not in self._by_id:
+                self._by_id[name] = {t["trial_id"]: t for t in self.shard(name).trials}
+            if trial_id in self._by_id[name]:
+                return self._by_id[name][trial_id]
+        return None
 
     def data_freshness(self, today: dt.date | None = None) -> tuple[str | None, bool]:
         dates = [d for d in self.manifest.get("data_fetched_at", {}).values() if d]
@@ -235,6 +246,8 @@ class SearchIndex:
                 add_ranking([key for _, key in scored], best_dense)
 
         top = sorted(fused.items(), key=lambda x: -x[1])[:n]
+        idf = BM25Shards([sh.bm25 for sh in shards]).idf if explain else None
+        common = (lambda tok: idf(tok) < COMMON_IDF) if idf else None
         warn_terms = warn_terms if warn_terms is not None else default_warn_terms(queries)
         results = []
         for (si, ti), score in top:
@@ -245,7 +258,7 @@ class SearchIndex:
                 bm25_rank=best_bm25.get((si, ti)),
                 dense_rank=best_dense.get((si, ti)),
                 best_chunk=best_chunk.get((si, ti), (0, None))[1],
-                matched_terms=matched_terms(queries, t) if explain else [],
+                matched_terms=matched_terms(queries, t, common) if explain else [],
                 flags=flags[(si, ti)],
                 notices=notices(t, warn_terms, negated) if explain else [],
             ))
@@ -267,14 +280,17 @@ def _trial_tokens(t: dict) -> set[str]:
     return _trial_token_cache[tid]
 
 
-def matched_terms(queries: list[str], t: dict) -> list[str]:
-    """Query words (as the user wrote them) whose normalized form occurs in the trial's indexed text."""
+def matched_terms(queries: list[str], t: dict, common=None) -> list[str]:
+    """Query words (as the user wrote them) whose normalized form occurs in the trial's indexed text. Single letters
+    and words found in most trials ("patient", "study"; `common(token)`) are left out: they explain nothing."""
     doc = _trial_tokens(t)
     seen, out = set(), []
     for q in queries:
         for word in re.findall(r"[^\W_]+(?:[-+/][^\W_]+)*[-+]?", q):
             toks = text.tokenize(word)
-            if toks and all(tok in doc for tok in toks) and word.lower() not in seen:
+            if len(word) < 2 or not toks or (common and all(common(tok) for tok in toks)):
+                continue
+            if all(tok in doc for tok in toks) and word.lower() not in seen:
                 seen.add(word.lower())
                 out.append(word)
     return out
@@ -295,6 +311,9 @@ def notices(t: dict, warn_terms: list[str], negated: list[str]) -> list[Notice]:
     exclusion = [(c, text.tokenize(c)) for c in t.get("exclusion_en", []) + t.get("exclusion_el", [])]
     inclusion = [(c, text.tokenize(c)) for c in t.get("inclusion_en", []) + t.get("inclusion_el", [])]
 
+    # A trial's own condition (title, conditions) in its exclusion criteria is not worth a notice:
+    # "breast cancer" in a breast-cancer trial's exclusions is usually "other cancers than breast cancer".
+    own = set(text.tokenize(" ".join([t.get("brief_title_en") or "", t.get("title_en") or "", *t.get("conditions_en", [])])))
     candidates = []
     for term in warn_terms:
         toks = text.tokenize(term)
@@ -305,7 +324,7 @@ def notices(t: dict, warn_terms: list[str], negated: list[str]) -> list[Notice]:
                 wt = text.tokenize(word)
                 candidates += [(word, [tok]) for tok in wt if tok in text.BIOMARKER_TOKENS]
     for term, toks in candidates:
-        if not toks or any(set(toks) <= neg for neg in negated_tokens):
+        if not toks or any(set(toks) <= neg for neg in negated_tokens) or set(toks) <= own:
             continue
         for crit, ctoks in exclusion:
             if text.contains_phrase(ctoks, toks):
@@ -325,7 +344,9 @@ def main() -> None:
     from .negation import detect
 
     ap = argparse.ArgumentParser(description="Search Greek clinical trials (information retrieval, not medical advice)")
-    ap.add_argument("description", help="patient description (English for now; translation comes in step 4)")
+    ap.add_argument("description", help="patient description, Greek or English (Greek needs --parse)")
+    ap.add_argument("--parse", action="store_true", help="parse first (translation + fields): Qwen, or --no-llm")
+    ap.add_argument("--no-llm", action="store_true", help="with --parse: Opus-MT + rules instead of Qwen")
     ap.add_argument("--term", action="append", default=[], help="extra key term query (repeatable)")
     ap.add_argument("--age", type=float)
     ap.add_argument("--sex", choices=["male", "female"])
@@ -338,16 +359,33 @@ def main() -> None:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
-    neg = detect(a.description) if not a.no_negation else None
-    positive = neg.positive_text if neg else a.description
     statuses = OPEN_STATUSES + (("closed",) if a.include_closed else ())
-    f = Filters(age=a.age, sex=a.sex, statuses=statuses, regions=a.region, phases=a.phase)
-    resp = SearchIndex().search([positive] + a.term, f, k=a.k, n=a.n, negated=neg.negated if neg else [],
+    if a.parse:
+        from .parse import parse, profile_queries
+
+        r = parse(a.description, use_llm=not a.no_llm)
+        p = r.profile
+        for note in r.notes:
+            print(f"note: {note}")
+        print(f"Parsed ({r.mode}): " + json.dumps({k: v for k, v in p.model_dump().items() if v not in (None, [], "")},
+                                                 ensure_ascii=False))
+        queries = profile_queries(p, negation="none" if a.no_negation else "rule") + a.term
+        negated = [] if a.no_negation else p.negated
+        positive = queries[0]
+        f = Filters(age=a.age if a.age is not None else p.age, sex=a.sex or p.sex, statuses=statuses,
+                    regions=a.region or ([p.region] if p.region else None), phases=a.phase)
+        neg = None
+    else:
+        neg = detect(a.description) if not a.no_negation else None
+        positive = neg.positive_text if neg else a.description
+        queries, negated = [positive] + a.term, neg.negated if neg else []
+        f = Filters(age=a.age, sex=a.sex, statuses=statuses, regions=a.region, phases=a.phase)
+    resp = SearchIndex().search(queries, f, k=a.k, n=a.n, negated=negated,
                                 warn_terms=default_warn_terms([positive]) + a.term)
     if a.json:
         print(json.dumps(asdict(resp), ensure_ascii=False, indent=1, default=str))
         return
-    print(f"Query: {positive!r}" + (f"   negated: {neg.negated}" if neg and neg.negated else ""))
+    print(f"Query: {positive!r}" + (f"   negated: {negated}" if negated else ""))
     print(f"{resp.total_candidates} trials pass the filters · data last updated {resp.data_last_updated}"
           + ("  ⚠ data older than 30 days" if resp.data_stale else ""))
     for i, r in enumerate(resp.results, 1):

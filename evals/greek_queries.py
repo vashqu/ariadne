@@ -4,7 +4,8 @@
   uv run python -m evals.greek_queries eval                 # score Qwen 4B, Opus-MT, untranslated Greek
 
 Pooling: the top POOL_DEPTH open trials from each pooling run are merged, sorted by trial id (so the grader can't
-tell which run found what) and written to the judging sheet. Re-pooling keeps grades already given.
+tell which run found what) and written to the judging sheet. Re-pooling keeps every trial already on the sheet and its
+grade, so pooling more runs only adds `?` entries.
 Grades follow TREC: 2 = relevant and plausibly eligible, 1 = right condition but excluded, 0 = not relevant.
 Unjudged results count as not relevant, so a run that finds trials outside the pool is scored conservatively.
 """
@@ -84,12 +85,27 @@ def _run_pool_runs(queries: dict[str, dict], index: SearchIndex, specs, log=prin
     return results
 
 
-def pool(log=print) -> None:
+def _sheet_ids() -> dict[str, set[str]]:
+    """Every trial on the judging sheet per query, graded or not."""
+    out: dict[str, set[str]] = {}
+    qid = None
+    for line in JUDGMENTS.read_text().splitlines() if JUDGMENTS.exists() else []:
+        if line.startswith("## "):
+            qid = line[3:].split()[0]
+        elif qid and (m := _GRADE.match(line)):
+            out.setdefault(qid, set()).add(m.group(2))
+    return out
+
+
+def pool(log=print, results: dict[str, dict] | None = None) -> None:
+    """Adds each run's top POOL_DEPTH to the sheet; trials already on it (and their grades) are kept.
+    results: {run: {query: {"ranked": [...]}}} from other runs (e.g. the step-4 parser); default: POOL_RUNS."""
     queries = load_queries()
     index = SearchIndex()
-    results = _run_pool_runs(queries, index, POOL_RUNS, log)
+    if results is None:
+        results = _run_pool_runs(queries, index, POOL_RUNS, log)
     trials = {t["trial_id"]: t for name in index.shards_for(OPEN_STATUSES) for t in index.shard(name).trials}
-    old = load_judgments()
+    old, on_sheet = load_judgments(), _sheet_ids()
     lines = [
         "# Relevance judgments: Greek queries", "",
         "For each query, grade every trial by replacing `?` in `- [?]`:", "",
@@ -99,17 +115,19 @@ def pool(log=print) -> None:
         "Leave `?` if unsure (it counts as not relevant). Trials are sorted by id, not by rank, so you can't tell which",
         "system found them. Region is shown but is not part of relevance (it's a separate filter in the UI).", "",
     ]
-    total = 0
+    total = added = 0
     for qid, q in queries.items():
-        pooled = sorted({tid for per in results.values() for tid in per[qid]["ranked"][:POOL_DEPTH]})
+        new = {tid for per in results.values() if qid in per for tid in per[qid]["ranked"][:POOL_DEPTH]}
+        pooled = sorted(on_sheet.get(qid, set()) | new)
         total += len(pooled)
+        added += len(new - on_sheet.get(qid, set()))
         lines += [f"## {qid} · {q['type']}", "", f"> {q['el']}", ">", f"> Intent: {q['intent']}", ""]
         for tid in pooled:
             g = old.get(qid, {}).get(tid)
             lines.append(f"- [{'?' if g is None else g}] {tid} — {_card(trials[tid])}")
         lines.append("")
     JUDGMENTS.write_text("\n".join(lines))
-    log(f"[greek] pooled {total} (query, trial) pairs for {len(queries)} queries → {JUDGMENTS}")
+    log(f"[greek] {total} (query, trial) pairs for {len(queries)} queries, {added} new (to grade) → {JUDGMENTS}")
 
 
 def evaluate(translators: list[str], log=print) -> None:

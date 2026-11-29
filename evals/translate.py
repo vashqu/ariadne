@@ -1,79 +1,24 @@
-"""Greek → English translation backends for runs B (Qwen via Ollama) and C (Opus-MT). Results are cached.
+"""Cached Greek → English translation for runs B (Qwen via Ollama) and C (Opus-MT). Backends live in core.translate.
 
-All translation runs locally: Ollama on localhost, Opus-MT through transformers.
+Run B uses a plain translation prompt (step 3). The step-4 parser (core.parse) translates and extracts fields in
+one JSON call instead; evals/run_parse.py measures that.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
-from functools import cached_property
 from pathlib import Path
 
-import httpx
+from core.translate import OpusMT, ollama_chat
 
 from .trec import EVAL_DIR
 
 CACHE_DIR = EVAL_DIR / "translations"
-OPUS_MT = "Helsinki-NLP/opus-mt-tc-big-el-en"  # CC-BY-4.0
-OPUS_MT_REVISION = "a69108562775c6727edf3540346f9d8900b73634"
-OLLAMA_URL = "http://localhost:11434/api/chat"
 PROMPT = (
     "Translate this Greek patient description into English. Keep every medical term, drug name, number, unit and "
     "abbreviation. Expand Greek medical abbreviations into the English term. Output only the translation."
 )
-
-
-_MAX_WORDS = 40  # Marian drops the tail of long inputs (seen on long medical-history lists)
-
-
-def _split_sentences(text: str) -> list[str]:
-    out = []
-    for s in re.split(r"(?<=[.;!?··])\s+", text.strip()):
-        if len(s.split()) <= _MAX_WORDS:
-            out.append(s)
-            continue
-        part: list[str] = []
-        for piece in re.split(r"(?<=,)\s+", s):  # long lists: translate a few items at a time
-            if part and len(" ".join(part + [piece]).split()) > _MAX_WORDS:
-                out.append(" ".join(part))
-                part = []
-            part.append(piece)
-        if part:
-            out.append(" ".join(part))
-    return [s for s in out if s]
-
-
-class OpusMT:
-    name = "opus-mt"
-
-    @cached_property
-    def _model(self):
-        from transformers import MarianMTModel, MarianTokenizer
-
-        tok = MarianTokenizer.from_pretrained(OPUS_MT, revision=OPUS_MT_REVISION)
-        model = MarianMTModel.from_pretrained(OPUS_MT, revision=OPUS_MT_REVISION)
-        # transformers 5 loads this checkpoint's stale lm_head instead of tying it to the embeddings, which
-        # produces gibberish. Re-tie it explicitly (verified: correct translations afterwards).
-        model.lm_head.weight = model.model.decoder.embed_tokens.weight
-        from core.embed import _device
-
-        return tok, model.to(_device()).eval()
-
-    def translate(self, text: str) -> str:
-        import torch
-
-        tok, model = self._model
-        sentences = _split_sentences(text)  # Marian models are trained on sentences, not paragraphs
-        out = []
-        for i in range(0, len(sentences), 16):
-            enc = tok(sentences[i:i + 16], return_tensors="pt", padding=True, truncation=True,
-                      max_length=512).to(model.device)
-            with torch.inference_mode():
-                gen = model.generate(**enc, num_beams=4, max_new_tokens=512)
-            out += tok.batch_decode(gen, skip_special_tokens=True)
-        return " ".join(out)
 
 
 class Ollama:
@@ -82,10 +27,7 @@ class Ollama:
         self.name = f"ollama-{model.replace(':', '_').replace('/', '_')}"
 
     def translate(self, text: str) -> str:
-        body = {"model": self.model, "stream": False, "think": False, "options": {"temperature": 0, "seed": 0},
-                "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": text}]}
-        resp = httpx.post(OLLAMA_URL, json=body, timeout=600).raise_for_status().json()
-        return resp["message"]["content"].strip()
+        return ollama_chat(self.model, PROMPT, text, timeout=600)
 
 
 def backend(spec: str):

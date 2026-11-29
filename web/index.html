@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Clinical trials in Greece</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1 data-i18n="app.title">Clinical trials in Greece</h1>
+      <p class="tagline" data-i18n="app.tagline"></p>
+    </div>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Language">
+        <button type="button" data-lang="el" lang="el">Ελληνικά</button>
+        <button type="button" data-lang="en" lang="en">English</button>
+      </div>
+      <div class="seg" role="group" data-i18n-aria="mode.label">
+        <button type="button" data-mode="patient" data-i18n="mode.patient"></button>
+        <button type="button" data-mode="clinician" data-i18n="mode.clinician"></button>
+      </div>
+      <button type="button" id="llm-button" class="llm-button" aria-haspopup="dialog"></button>
+    </div>
+  </header>
+
+  <div class="banner" role="note">
+    <strong data-i18n="notice.not_advice_title"></strong>
+    <span data-i18n="notice.not_advice"></span>
+  </div>
+
+  <main>
+    <section id="step-describe" class="panel" aria-labelledby="describe-title">
+      <h2 id="describe-title"><span class="step">1</span> <span data-i18n="describe.title"></span></h2>
+      <p class="hint" data-i18n="describe.hint"></p>
+      <textarea id="description" rows="5" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="20000"
+                data-i18n-placeholder="describe.placeholder" aria-labelledby="describe-title"></textarea>
+      <p class="privacy" data-i18n="privacy.local"></p>
+      <div class="actions">
+        <button type="button" id="analyse" class="primary" data-i18n="describe.analyse"></button>
+        <span id="analyse-status" class="status" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section id="step-review" class="panel" hidden aria-labelledby="review-title"></section>
+    <section id="results" hidden aria-live="polite"></section>
+  </main>
+
+  <footer>
+    <p id="freshness"></p>
+    <p data-i18n="footer.ai"></p>
+    <p><span data-i18n="footer.sources"></span>
+      <a href="https://clinicaltrials.gov" rel="noreferrer noopener" target="_blank">ClinicalTrials.gov</a> ·
+      <a href="https://euclinicaltrials.eu" rel="noreferrer noopener" target="_blank">EU CTIS</a>
+      <span data-i18n="footer.ema"></span></p>
+  </footer>
+
+  <div id="detail" class="detail" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title"></div>
+  <dialog id="llm-dialog" aria-labelledby="llm-title"></dialog>
+</body>
+</html>

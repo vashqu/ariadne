@@ -11,8 +11,8 @@ See [DESIGN.md](DESIGN.md) for how it works and why.
 - [x] Step 1: download trials from ClinicalTrials.gov + EU CTIS (Greece), merged into SQLite
 - [x] Step 2: search index (BM25 + MedCPT vectors + Reciprocal Rank Fusion), command-line search
 - [x] Step 3: evals (TREC English + Greek, hand-written Greek queries; LLM vs no-LLM negation moves to step 4)
-- [ ] Step 4: patient-description parsing (Qwen3.5 4B + Pydantic)
-- [ ] Step 5: web UI (FastAPI + HTML)
+- [x] Step 4: patient-description parsing (Qwen3.5 4B + Pydantic, or glossary + Opus-MT without an LLM)
+- [ ] Step 5: web UI (FastAPI + HTML): built, Greek UI text awaiting review
 
 ## Setup
 
@@ -26,14 +26,30 @@ uv run python -m index               # build data/index/ (first run downloads Me
 uv run pytest                        # tests
 ```
 
-Search from the command line (English for now; Greek needs the translation step):
+Web app (local only, http://127.0.0.1:8000):
 
 ```bash
-uv run python -m core.search "62 year old woman, HR+/HER2- metastatic breast cancer, no brain metastases" \
-    --age 62 --sex female --region attica -n 10
+uv run python -m api                 # opens the browser; the description never leaves this machine
+uv run python -m api.locales         # after editing web/locales/strings.md (UI text, Greek reviewed per row)
 ```
 
-Options: `--phase 3`, `--include-closed`, `--term "<extra key term>"` (repeatable), `-k` candidates per ranking, `-n` results shown, `--json`.
+Search from the command line:
+
+```bash
+# Greek or English, parsed first (translation, age, sex, region, conditions, negated findings ...)
+uv run python -m core.search --parse "Η μητέρα μου είναι 68 χρονών, καρκίνος μαστού με μεταστάσεις στα οστά, HER2 αρνητικός. Μένουμε στη Θεσσαλονίκη."
+uv run python -m core.search --parse --no-llm "Α 64 ετών, ΜΜΚΠ σταδίου IV, χωρίς εγκεφαλικές μεταστάσεις"   # Opus-MT, no LLM
+
+# English, with filters set by hand
+uv run python -m core.search "62 year old woman, HR+/HER2- metastatic breast cancer, no brain metastases" \
+    --age 62 --sex female --region attica -n 10
+
+uv run python -m core.parse "Α 71 ετών, ΚΑ με ΚΕ 30%, NYHA III, ΚΜ σε αντιπηκτική αγωγή"   # just the parsed profile
+```
+
+Options: `--phase 3`, `--include-closed`, `--term "<extra key term>"` (repeatable), `-k` candidates per ranking, `-n` results shown, `--json`. With `--parse`, `--age`/`--sex`/`--region` override the parsed values.
+
+**Parsing modes** (DESIGN §5): with [Ollama](https://ollama.com) running and `ollama pull qwen3.5:4b` (4.0 GB), Qwen translates and extracts the fields in one call (~15 s), with the Greek abbreviations it finds in [core/glossary_el.md](core/glossary_el.md) as hints. Without it (or with `--no-llm`, or if Ollama isn't running), the abbreviations are written out from the glossary and Opus-MT translates (0.6 GB, downloaded on first use); negated findings come from a rule-based detector. Age, sex and region always come from the original text: region only after "μένω / ζω στη…" or "we live in…". With `--parse`, the search runs the translation, each sentence, and each condition and biomarker as queries.
 
 ## Evals
 
@@ -45,9 +61,11 @@ uv run python -m evals.run_eval                               # English runs →
 uv run python -m evals.run_eval --runs A,A-el,C,B --translator ollama:qwen3.5:4b --filters --multi  # Greek runs
 uv run python -m evals.greek_queries pool                     # hand-written Greek queries → judging sheet
 uv run python -m evals.greek_queries eval                     # score them once graded
+uv run python -m evals.run_parse                              # step 4: parser field accuracy + retrieval (~1 h first run, then cached)
+uv run python -m evals.run_parse --pool                       # also add the parser runs' top 10 to the judging sheet
 ```
 
-Greek topics live in [evals/topics_el.md](evals/topics_el.md) (all 125 reviewed by a native speaker). Only `reviewed: yes` topics are used unless `--include-drafts` is passed. Hand-written queries are in [evals/greek_queries.md](evals/greek_queries.md), their grades in [evals/greek_judgments.md](evals/greek_judgments.md). Reports go to [evals/reports/](evals/reports/).
+Greek topics live in [evals/topics_el.md](evals/topics_el.md) (all 125 reviewed by a native speaker). Only `reviewed: yes` topics are used unless `--include-drafts` is passed. Hand-written queries are in [evals/greek_queries.md](evals/greek_queries.md), their grades in [evals/greek_judgments.md](evals/greek_judgments.md), and the hand-labelled profiles for the parser eval in [evals/profiles_gold.md](evals/profiles_gold.md). Reports go to [evals/reports/](evals/reports/).
 
 ### Translation models: why Qwen3.5 4B and Opus-MT
 
@@ -67,12 +85,27 @@ Greek descriptions are translated to English before search. Two options ship: **
 - **Qwen 4B is within noise of perfect translation:** −0.018 nDCG@10 (−0.042 to +0.008) and −0.008 Recall@100 (−0.022 to +0.005) vs the English original.
 - **9B** translates slightly better (chrF +2.1) but finds the same trials (Recall@100 +0.009, −0.000 to +0.019), at 33 s vs 21 s per description and 7.7 vs 4.1 GB of memory. It also can't share a 16 GB Mac's GPU with the embedding model without swapping.
 - **2B** loses real nDCG@10 and Recall@100 (−0.012, −0.023 to −0.001) against 4B and is no better than Opus-MT, which is smaller and needs no LLM. So a device that can't run 4B gets the no-LLM mode.
-- **Opus-MT** is the fallback: −0.043 nDCG@10 and −0.029 Recall@100 vs English (both real), but it's small and needs no LLM. Its errors (abbreviations left as letters, "τρόμος" → "fright") are what the step-4 Greek glossary fixes.
+- **Opus-MT** is the fallback: −0.043 nDCG@10 and −0.029 Recall@100 vs English (both real), but it's small and needs no LLM. Its errors (abbreviations left as letters, "τρόμος" → "fright") are what the step-4 Greek glossary targets: on the hand-written queries it lifts Opus-MT from 0.643 to 0.712 nDCG@10 (below).
 - **On 31 hand-written Greek queries** (15 colloquial, 16 clinician shorthand, real Greek index, graded by a native speaker), the ranking is the same: English intent 0.777, Qwen 4B 0.707, Opus-MT 0.658, untranslated Greek 0.264 nDCG@10. Qwen 4B vs the English intent is not significant (−0.070, −0.146 to +0.006); Opus-MT is (−0.119, −0.208 to −0.035).
 - **Speed** (one ~170-word description, M-series Mac, Ollama alone): 2B 13.8 s, 4B 21.3 s, 9B 33.2 s.
 - **Age and sex are read from the original Greek, never from the translation:** Qwen sometimes flips sex on shorthand ("Α 55 ετών", a man, became "F 55 years old").
 
 2B, 9B and e5 are no longer installed or in the code; their numbers come from the saved reports. Details and per-run reports: [DESIGN.md](DESIGN.md) §5–6, [evals/reports/](evals/reports/).
+
+### Parsing: step 4 results
+
+On 156 descriptions labelled by hand (the 31 hand-written queries and the 125 Greek TREC topics; [evals/reports/2026-11-28-parse-fields.md](evals/reports/2026-11-28-parse-fields.md)), the LLM mode never invents an age or sex, reads age correctly in all 153 descriptions that state it and sex in 147 of 149, and lists negated findings with F1 1.00 on the hand-written queries and 0.71 on TREC (the rule detector: 0.75 and 0.44). Qwen returned valid JSON on every description but one, which passed on retry; nothing fell back to the no-LLM mode.
+
+Searching with the parsed profile (shipped: translation + sentences + conditions and biomarkers, negated findings removed) against step 3's plain Qwen translation:
+
+| | TREC nDCG@10 | TREC Recall@100 | Hand-written queries nDCG@10 |
+|---|---|---|---|
+| Step 3: plain Qwen translation | 0.480 | 0.360 | 0.686 |
+| **Parsed profile, LLM** | **0.506** (+0.026, −0.002 to +0.056) | **0.414** (+0.054, +0.039 to +0.070) | **0.738** (+0.052, −0.003 to +0.110) |
+| Parsed profile, no LLM (glossary + Opus-MT) | 0.453 | 0.340 | 0.712 |
+| Step 3: Opus-MT, no glossary | 0.455 | 0.339 | 0.643 |
+
+The recall gain is real: about 15% more eligible trials in the top 100. The glossary is what makes the no-LLM mode competitive on Greek shorthand; on TREC, which has few abbreviations, it changes nothing. Full numbers and the decisions they led to: [DESIGN.md](DESIGN.md) §5–6.
 
 Re-running `python -m ingest` refreshes the data. Only CTIS trials updated since the last run are downloaded again.
 

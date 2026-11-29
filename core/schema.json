@@ -1,0 +1,132 @@
+{
+ "properties": {
+  "text_en": {
+   "default": "",
+   "description": "Faithful English translation of the whole description (a copy if already English)",
+   "title": "Text En",
+   "type": "string"
+  },
+  "age": {
+   "anyOf": [
+    {
+     "maximum": 120,
+     "minimum": 0,
+     "type": "number"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "description": "Age in years, if stated",
+   "title": "Age"
+  },
+  "sex": {
+   "anyOf": [
+    {
+     "enum": [
+      "male",
+      "female"
+     ],
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "description": "Only if stated",
+   "title": "Sex"
+  },
+  "region": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "description": "Greek region id (ingest.regions), from the city dictionary",
+   "title": "Region"
+  },
+  "conditions": {
+   "description": "Diagnoses, comorbidities, relevant exposures",
+   "items": {
+    "type": "string"
+   },
+   "title": "Conditions",
+   "type": "array"
+  },
+  "biomarkers": {
+   "description": "e.g. HER2-negative, EGFR exon 19 deletion, HbA1c 8.4%",
+   "items": {
+    "type": "string"
+   },
+   "title": "Biomarkers",
+   "type": "array"
+  },
+  "stage": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "description": "Cancer stage or disease class, e.g. IV, NYHA III",
+   "title": "Stage"
+  },
+  "ecog": {
+   "anyOf": [
+    {
+     "maximum": 5,
+     "minimum": 0,
+     "type": "integer"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "description": "ECOG performance status, if stated",
+   "title": "Ecog"
+  },
+  "prior_treatments": {
+   "description": "Drugs, surgery, radiotherapy, transplants received",
+   "items": {
+    "type": "string"
+   },
+   "title": "Prior Treatments",
+   "type": "array"
+  },
+  "prior_lines": {
+   "anyOf": [
+    {
+     "maximum": 30,
+     "minimum": 0,
+     "type": "integer"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "description": "Number of prior lines of therapy, if stated",
+   "title": "Prior Lines"
+  },
+  "negated": {
+   "description": "Findings stated as absent, e.g. brain metastases",
+   "items": {
+    "type": "string"
+   },
+   "title": "Negated",
+   "type": "array"
+  }
+ },
+ "title": "PatientProfile",
+ "type": "object"
+}
