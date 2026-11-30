@@ -28,6 +28,19 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
+// Like el.replaceChildren(...), with h()'s rules: nested lists are flattened; null, undefined, false and '' are skipped
+// (replaceChildren would print them as "[object HTMLParagraphElement]" or "null").
+function fill(el, ...kids) {
+  el.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false && k !== '')
+    .map((k) => (k instanceof Node ? k : document.createTextNode(String(k)))));
+}
+
+// A string with registry links: {ctgov} and {ctis} become links (never HTML from the string itself).
+const REGISTRY_LINKS = {
+  ctgov: ['https://clinicaltrials.gov', 'ClinicalTrials.gov'],
+  ctis: ['https://euclinicaltrials.eu', 'CTIS'],
+};
+
 const prefs = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: preferences just aren't kept */ } },
@@ -40,7 +53,11 @@ const state = {
   strings: {}, status: undefined, // undefined: not loaded yet; null: server unreachable
   parsed: null, form: null, results: null, resultById: {},
   trials: {}, detailId: null, detailEnglish: false, summaries: {},
-  pull: null,
+  pull: null, analysing: false,
+  // the static site's optional search pack (DESIGN §7): status none | loading | ready
+  pack: { available: false, bytes: 0, saved: false, status: 'none', mode: null, progress: null, error: null,
+    loading: null, on: prefs.get('pack', 'on') !== 'off', noteHidden: prefs.get('pack_note', '') === 'hidden',
+    intro: false }, // intro: the choice shown over the page on the first visit
 };
 
 // --- server --------------------------------------------------------------------------------------
@@ -52,8 +69,13 @@ async function browserApi(path, body) {
   engine.catch(() => { engine = null; }); // retry on the next call (e.g. after a network error)
   const e = await engine;
   if (path === '/api/status') return e.status();
-  if (path === '/api/parse') return e.parse(body);
-  if (path === '/api/search') return e.search(body);
+  if (path === '/api/parse') return e.parse(body, body?.pack && pack ? { translate: pack.translate } : {});
+  if (path === '/api/search') {
+    if (!packReady()) return e.search(body);
+    try { return await e.search(body, { encode: pack.encode }); } catch { return e.search(body); } // keyword search only
+  }
+  if (path === '/api/suggestions') return e.suggestions();
+  if (path === '/api/convert') return e.convert(body);
   const m = path.match(/^\/api\/trial\/(.+)$/);
   if (m) return e.trial(decodeURIComponent(m[1]));
   throw Object.assign(new Error('not available'), { status: 404 });
@@ -106,6 +128,12 @@ async function setLang(lang) {
 
 function applyStatic() {
   for (const el of $$('[data-i18n]')) el.textContent = t((BROWSER && el.dataset.i18nBrowser) || el.dataset.i18n);
+  for (const el of $$('[data-i18n-links]')) {
+    fill(el, t(el.dataset.i18nLinks).split(/(\{ctgov\}|\{ctis\})/).map((part) => {
+      const link = REGISTRY_LINKS[part.slice(1, -1)];
+      return link ? extLink(link[0], link[1]) : part;
+    }));
+  }
   for (const el of $$('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
   for (const el of $$('[data-i18n-aria]')) el.setAttribute('aria-label', t(el.dataset.i18nAria));
   for (const b of $$('[data-lang]')) b.setAttribute('aria-pressed', b.dataset.lang === state.lang);
@@ -161,6 +189,7 @@ const llmAvailable = () => !!(state.status?.llm?.running && state.status?.llm?.i
 const llmActive = () => state.llmOn && llmAvailable();
 
 function renderLlmButton() {
+  if (BROWSER) { renderPackButton(); return; }
   const b = $('#llm-button');
   const on = llmActive();
   if (state.status === undefined) { b.textContent = t(state.llmOn ? 'llm.button_on' : 'llm.button_off'); return; }
@@ -176,7 +205,7 @@ function renderFreshness() {
   if (!s) { p.textContent = t(BROWSER ? 'error.data' : 'error.server'); p.className = 'warn'; return; }
   const dates = s.data_fetched_at || {};
   p.className = s.data_stale ? 'warn' : '';
-  p.replaceChildren(
+  fill(p,
     t('data.updated', { date: s.data_last_updated || '?' }), ' ',
     h('span', { class: 'muted' }, t('data.per_source', {
       ctgov: (dates.ctgov || '?').slice(0, 10), ctis: (dates.ctis || '?').slice(0, 10) })),
@@ -185,6 +214,7 @@ function renderFreshness() {
 }
 
 function renderLlmDialog() {
+  if (BROWSER) { renderPackDialog(); return; }
   const d = $('#llm-dialog');
   if (!d.open) return;
   const s = state.status?.llm || {};
@@ -227,7 +257,7 @@ async function openLlmDialog() {
   const d = $('#llm-dialog');
   d.showModal();
   renderLlmDialog();
-  await refreshStatus();
+  if (!BROWSER) await refreshStatus();
 }
 
 async function startPull() {
@@ -276,6 +306,164 @@ async function removeModel() {
   renderLlmDialog();
 }
 
+// --- search pack (static site, DESIGN §7) --------------------------------------------------------
+
+let pack = null; // engine/pack.js, when the site offers the search pack
+const MB = (bytes) => Math.round(bytes / 1e6);
+const packReady = () => state.pack.status === 'ready' && state.pack.on;
+
+async function initPack() {
+  if (!BROWSER) return;
+  try {
+    const { createPack } = await import('./engine/pack.js');
+    const p = createPack('pack.json');
+    const m = await p.manifest();
+    if (!m) return;
+    pack = p;
+    Object.assign(state.pack, { available: true, bytes: m.bytes, saved: await p.saved() });
+  } catch { return; }
+  renderAll();
+  if (state.pack.saved && state.pack.on) startPack('saved'); // ready by the time the description is typed
+  else if (prefs.get('pack_intro', '') !== 'seen' && !state.pack.saved && !state.detailId) openPackIntro();
+}
+
+// First visit: the choice over the page, once. Closing it in any way (Not now, Close, Esc) counts as seen; the
+// note in step 2 still explains it for a Greek description, until its own "Not now".
+function openPackIntro() {
+  state.pack.intro = true;
+  const d = $('#llm-dialog');
+  if (!d.open) d.showModal();
+  renderPackDialog();
+}
+
+function endPackIntro() {
+  if (!state.pack.intro) return;
+  state.pack.intro = false;
+  prefs.set('pack_intro', 'seen');
+}
+
+// mode: session (memory only) | save (download and keep in this browser) | saved (load what was kept)
+function startPack(mode) {
+  const s = state.pack;
+  if (!pack || s.status !== 'none') return;
+  s.on = true;
+  prefs.set('pack', 'on');
+  prefs.set('pack_intro', 'seen'); // chosen: never ask on arrival again
+  Object.assign(s, { status: 'loading', mode, progress: null, error: null });
+  renderPack();
+  s.loading = pack.load(mode, (p) => { s.progress = p; renderPack(); }).then(() => {
+    s.status = 'ready';
+    if (mode === 'save') s.saved = true;
+    renderAll();
+    // a Greek description already analysed without the pack: analyse it again with it
+    if (!state.analysing && state.form?.mode === 'no-model' && state.form.language === 'el' && $('#description').value.trim()) analyse();
+  }, async (e) => {
+    s.status = 'none';
+    s.error = e.code || 'load';
+    if (mode !== 'session') s.saved = await pack.saved();
+    renderAll();
+  });
+}
+
+async function deletePack() {
+  if (!confirm(t('pack.delete_confirm', { mb: MB(state.pack.bytes) }))) return;
+  await pack.remove();
+  Object.assign(state.pack, { saved: false, status: 'none', mode: null, progress: null, error: null });
+  renderAll();
+}
+
+function hidePackNote() {
+  state.pack.noteHidden = true;
+  prefs.set('pack_note', 'hidden');
+  renderPack();
+}
+
+// What the pack is doing and what can be done, for the dialog and (shorter) for the note in step 2.
+function packStatus(inDialog) {
+  const s = state.pack;
+  const mb = MB(s.bytes);
+  if (s.status === 'loading') {
+    const p = s.progress;
+    const downloading = p?.phase === 'download';
+    const label = downloading ? t('pack.downloading', { done: MB(p.loaded), total: MB(p.total) })
+      : s.mode === 'saved' && (!p || p.loaded < p.total) ? t('pack.loading_saved') : t('pack.preparing');
+    return [h('p', { class: 'status busy' }, label),
+      h('progress', { max: 1, value: downloading ? p.loaded / p.total : null, 'aria-label': label }),
+      s.mode !== 'saved' ? h('div', { class: 'actions' },
+        h('button', { type: 'button', onclick: () => pack.cancel() }, t('pack.cancel'))) : null];
+  }
+  const error = s.error ? h('p', { class: s.error === 'cancelled' ? 'muted' : 'warn' }, t(`pack.error_${s.error}`, { mb })) : null;
+  if (s.saved || s.status === 'ready') {
+    if (!inDialog) return error;
+    return [error, h('p', {}, s.saved ? t('pack.saved', { mb }) : t('pack.ready_session')),
+      s.saved ? h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'danger', onclick: deletePack }, t('pack.delete'))) : null];
+  }
+  return [error, h('div', { class: 'actions' },
+    h('button', { type: 'button', class: 'primary', onclick: () => startPack('session') }, t('pack.use_session')),
+    h('button', { type: 'button', onclick: () => startPack('save') }, t('pack.save')),
+    // remembered right away: the dialog's 'close' event comes later, and a reload in between would lose it
+    inDialog ? (s.intro ? h('button', { type: 'button', onclick: () => { endPackIntro(); $('#llm-dialog').close(); } },
+      t('pack.not_now')) : null)
+      : h('button', { type: 'button', onclick: hidePackNote }, t('pack.not_now')))];
+}
+
+// The note in step 2: only for a Greek description analysed without the pack, and never pushed again after "Not now".
+function packNoteVisible() {
+  const s = state.pack;
+  const f = state.form;
+  if (!BROWSER || !s.available || f?.language !== 'el' || f.mode !== 'no-model') return false;
+  return s.status === 'loading' ? s.mode !== 'saved' : s.status === 'none' && !s.saved && (!s.noteHidden || !!s.error);
+}
+
+function renderPackNote() {
+  const box = $('#pack-note');
+  if (!box) return;
+  const show = packNoteVisible();
+  box.hidden = !show;
+  fill(box, show ? [h('p', {}, t('pack.note')), packStatus(false)] : null);
+}
+
+function renderPackButton() {
+  const b = $('#llm-button');
+  const s = state.pack;
+  b.hidden = !s.available;
+  const p = s.progress;
+  b.textContent = s.status === 'loading'
+    ? t('pack.button_loading', { pct: p?.phase === 'download' ? Math.floor((100 * p.loaded) / p.total) : 100 })
+    : packReady() ? t('pack.button_on') : s.saved || s.status === 'ready' ? t('pack.button_off') : t('pack.button_none');
+  b.classList.toggle('on', packReady());
+  b.classList.remove('warn');
+}
+
+function renderPackDialog() {
+  const d = $('#llm-dialog');
+  if (!d.open) return;
+  const s = state.pack;
+  fill(d, h('div', { class: 'dialog-inner' },
+    h('h2', { id: 'llm-title' }, t('pack.title')),
+    h('p', {}, t('pack.note')),
+    s.saved || s.status === 'ready' ? h('label', { class: 'switch' },
+      h('input', { type: 'checkbox', checked: s.on, onchange: (e) => {
+        s.on = e.target.checked;
+        prefs.set('pack', s.on ? 'on' : 'off');
+        if (s.on && s.status === 'none' && s.saved) startPack('saved');
+        renderAll(); } }),
+      ' ', t('pack.use')) : null,
+    h('div', { class: 'llm-status' }, packStatus(true)),
+    h('p', { class: 'muted' }, t('pack.models')),
+    s.intro && s.status === 'none' && !s.saved ? null // "Not now" closes it
+      : h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => d.close() }, t('common.close'))),
+  ));
+}
+
+// Progress updates touch only the pack's own elements, so nothing being typed in the form is re-rendered.
+function renderPack() {
+  renderPackButton();
+  renderPackDialog();
+  renderPackNote();
+}
+
 // --- step 1: describe -----------------------------------------------------------------------------
 
 function setStatus(sel, text, cls = '') {
@@ -290,13 +478,28 @@ async function analyse() {
   const useLlm = llmActive();
   const btn = $('#analyse');
   btn.disabled = true;
-  setStatus('#analyse-status', useLlm ? t('describe.analysing_llm')
+  state.analysing = true;
+  if (BROWSER && state.pack.on && state.pack.status === 'loading' && state.pack.mode === 'saved') {
+    setStatus('#analyse-status', t('pack.loading_saved'), 'busy'); // a few seconds; worth waiting for
+    await state.pack.loading.catch(() => {});
+  }
+  const withPack = BROWSER && packReady();
+  setStatus('#analyse-status', useLlm ? t('describe.analysing_llm') : withPack ? t('pack.translating')
     : state.status?.opus_mt_cached === false ? t('describe.analysing_download', { gb: state.status.llm?.opus_mt_gb ?? 0.6 })
       : t('describe.analysing'), 'busy');
   try {
-    const r = await api('/api/parse', { body: { text, use_llm: useLlm } });
+    let r;
+    try {
+      r = await api('/api/parse', { body: { text, use_llm: useLlm, pack: withPack } });
+    } catch (e) {
+      if (!withPack) throw e;
+      pack.unload(); // the pack failed on this device: say so, and analyse without it
+      Object.assign(state.pack, { status: 'none', error: 'load' });
+      renderPack();
+      r = await api('/api/parse', { body: { text, use_llm: false } });
+    }
     state.parsed = r;
-    state.form = formFrom(r, useLlm);
+    state.form = mergeForm(state.form, r, useLlm);
     state.results = null;
     renderReview();
     renderResults();
@@ -307,19 +510,47 @@ async function analyse() {
     setStatus('#analyse-status', t('error.parse'), 'warn');
   } finally {
     btn.disabled = false;
+    state.analysing = false;
   }
 }
 
-function formFrom(r, askedLlm) {
-  const p = r.profile;
+const LISTS = ['conditions', 'negated', 'biomarkers', 'prior_treatments'];
+const SCALARS = ['age', 'sex', 'region', 'stage', 'ecog', 'prior_lines'];
+
+// The form exists from the start, so the fields can be filled in without a description. `user` remembers what the
+// person set themselves; Analyse (again) only replaces what came from an earlier analysis.
+function emptyForm() {
   return {
-    text_en: p.text_en, age: p.age, sex: p.sex || '', region: p.region || '',
-    conditions: [...p.conditions], negated: [...p.negated], biomarkers: [...p.biomarkers],
-    prior_treatments: [...p.prior_treatments], stage: p.stage || '', ecog: p.ecog, prior_lines: p.prior_lines,
-    phases: [], include_closed: false,
-    sources: r.sources, language: r.language, glossary: r.glossary, mode: r.mode, fallback: r.fallback,
-    aiSkipped: state.llmOn && !askedLlm && !BROWSER,
+    text_en: '', age: null, sex: '', region: '', stage: '', ecog: null, prior_lines: null,
+    conditions: [], negated: [], biomarkers: [], prior_treatments: [], phases: [], include_closed: false,
+    sources: {}, language: null, glossary: [], mode: null, fallback: null, aiSkipped: false,
+    user: { scalars: new Set(), items: Object.fromEntries(LISTS.map((k) => [k, []])) },
+    aliases: Object.fromEntries(LISTS.map((k) => [k, {}])), // English value → the Greek it was converted from
   };
+}
+
+const lower = (x) => x.toLowerCase();
+
+function mergeForm(old, r, askedLlm) {
+  const p = r.profile;
+  const f = { ...old, sources: {} };
+  for (const k of SCALARS) {
+    const value = ['sex', 'region', 'stage'].includes(k) ? (p[k] || '') : p[k];
+    if (old.user.scalars.has(k)) { if (old.sources[k]) f.sources[k] = old.sources[k]; } else {
+      f[k] = value;
+      if (r.sources[k]) f.sources[k] = r.sources[k];
+    }
+  }
+  for (const k of LISTS) {
+    const mine = old.user.items[k];
+    const seen = new Set(mine.map(lower));
+    f[k] = [...mine, ...p[k].filter((x) => !seen.has(lower(x)))];
+    if (r.sources[k] && p[k].length) f.sources[k] = r.sources[k];
+  }
+  f.text_en = p.text_en;
+  if (r.sources.text_en) f.sources.text_en = r.sources.text_en;
+  return Object.assign(f, { language: r.language, glossary: r.glossary, mode: r.mode, fallback: r.fallback,
+    aiSkipped: state.llmOn && !askedLlm && !BROWSER });
 }
 
 // --- step 2: review -------------------------------------------------------------------------------
@@ -331,25 +562,136 @@ function sourceBadge(field) {
   return key ? h('span', { class: `badge src-${src}` }, t(key)) : null;
 }
 
-function chipField(key, labelKey, hintKey) {
+const GREEK_LETTER = /[α-ωά-ώΑ-ΩΆ-Ώ]/u;
+
+function addItem(key, value, original = null) {
+  const f = state.form;
+  if (!value || f[key].some((x) => lower(x) === lower(value))) return;
+  f[key].push(value);
+  f.user.items[key].push(value);
+  if (original && lower(original) !== lower(value)) f.aliases[key][value] = original;
+}
+
+function removeItem(key, i) {
+  const f = state.form;
+  const [value] = f[key].splice(i, 1);
+  f.user.items[key] = f.user.items[key].filter((x) => x !== value);
+  delete f.aliases[key][value];
+}
+
+let pendingAdds = Promise.resolve(); // entries still being converted; Search waits for them
+
+// Greek typed into a field is converted like the description (glossary + official CTIS names; Opus-MT in the
+// local app when words remain); the entry shows "original → English" so it can be removed if wrong.
+async function addTyped(key, value) {
+  if (!GREEK_LETTER.test(value)) { addItem(key, value); return; }
+  try {
+    const r = await api('/api/convert', { body: { text: value } });
+    if (r.changed) addItem(key, r.text, value); else addItem(key, value);
+  } catch {
+    addItem(key, value);
+  }
+}
+
+// Condition / treatment names from the trials (/api/suggestions), loaded once on first use.
+let suggestions = null;
+function loadSuggestions() {
+  suggestions ||= api('/api/suggestions').then((s) => {
+    const prep = (rows) => rows.map(([name, count, english]) => ({
+      name, count, english: english || null,
+      words: stripForMatch(name).split(/[^\p{L}\p{N}]+/u).filter(Boolean),
+    }));
+    return { conditions: prep(s.conditions), treatments: prep(s.treatments) };
+  });
+  suggestions.catch(() => { suggestions = null; });
+  return suggestions;
+}
+const stripForMatch = (s) => s.normalize('NFKD').replace(/\p{Mn}/gu, '').toLowerCase().replaceAll('ς', 'σ');
+
+// Every typed word must start some word of the name ("myel" → "Multiple Myeloma", "μυελ" → "Πολλαπλό μυέλωμα");
+// most-used names first.
+function matchSuggestions(rows, query) {
+  const words = stripForMatch(query).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length || words.join('').length < 2) return [];
+  return rows.filter((r) => words.every((w) => r.words.some((x) => x.startsWith(w))))
+    .sort((a, b) => b.count - a.count || a.name.length - b.name.length).slice(0, 8);
+}
+
+// A list field (chips). With `source` ('conditions' | 'treatments'), the input is a combobox: a dropdown of names from
+// the trials narrows as you type; arrows + Enter pick one, Enter alone adds what was typed.
+function chipField(key, labelKey, hintKey, source = null) {
   const f = state.form;
   const label = t(labelKey);
+  const listId = `${key}-options`;
   const list = h('ul', { class: 'chips' });
   const input = h('input', { type: 'text', autocomplete: 'off', placeholder: t('chips.add'),
-    'aria-label': t('chips.add_to', { field: label }) });
-  const draw = () => list.replaceChildren(...f[key].map((v, i) => h('li', { class: 'chip' }, v,
-    h('button', { type: 'button', class: 'chip-x', 'aria-label': t('chips.remove', { item: v }),
-      onclick: () => { f[key].splice(i, 1); draw(); input.focus(); } }, '×'))));
-  const add = () => {
-    const v = input.value.trim().replace(/[,;]$/, '').trim();
-    if (v && !f[key].some((x) => x.toLowerCase() === v.toLowerCase())) { f[key].push(v); draw(); }
-    input.value = '';
+    'aria-label': t('chips.add_to', { field: label }),
+    role: source ? 'combobox' : null, 'aria-autocomplete': source ? 'list' : null,
+    'aria-expanded': source ? 'false' : null, 'aria-controls': source ? listId : null });
+  const box = source ? h('ul', { id: listId, class: 'options', role: 'listbox', 'aria-label': label, hidden: true }) : null;
+  let options = [];
+  let active = -1;
+
+  const chip = (v) => (f.aliases[key][v] ? `${f.aliases[key][v]} → ${v}` : v);
+  const draw = () => list.replaceChildren(...f[key].map((v, i) => h('li', { class: 'chip' }, chip(v),
+    h('button', { type: 'button', class: 'chip-x', 'aria-label': t('chips.remove', { item: chip(v) }),
+      onclick: () => { removeItem(key, i); draw(); input.focus(); } }, '×'))));
+  const close = () => {
+    if (!box) return;
+    box.hidden = true;
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
   };
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ',' || e.key === ';') { e.preventDefault(); add(); } });
-  input.addEventListener('blur', add);
+  const show = async () => {
+    if (!source) return;
+    const query = input.value;
+    const rows = await loadSuggestions().then((s) => s[source]).catch(() => []);
+    if (input.value !== query) return; // typed on meanwhile
+    options = matchSuggestions(rows, query);
+    if (!options.length) { close(); return; }
+    if (active >= options.length) active = options.length - 1;
+    box.replaceChildren(...options.map((o, i) => h('li', {
+      id: `${listId}-${i}`, role: 'option', class: 'option', 'aria-selected': i === active ? 'true' : 'false',
+      onmousedown: (e) => { e.preventDefault(); pick(o); },
+    }, h('span', { class: 'option-name' }, o.name, o.english ? h('span', { class: 'muted' }, ` · ${o.english}`) : null),
+    h('span', { class: 'option-count' }, t('suggest.trials', { n: o.count })))));
+    box.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    if (active >= 0) input.setAttribute('aria-activedescendant', `${listId}-${active}`);
+    else input.removeAttribute('aria-activedescendant');
+  };
+  const pick = (o) => {
+    if (o.english) addItem(key, o.english, o.name); else addItem(key, o.name);
+    input.value = '';
+    close();
+    draw();
+  };
+  const commit = () => {
+    const v = input.value.trim().replace(/[,;]$/, '').trim();
+    input.value = '';
+    close();
+    if (v) pendingAdds = pendingAdds.then(() => addTyped(key, v)).then(draw);
+  };
+  input.addEventListener('input', () => { active = -1; show(); });
+  input.addEventListener('focus', () => { if (source) loadSuggestions().catch(() => {}); });
+  input.addEventListener('keydown', (e) => {
+    if (box && !box.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const n = options.length;
+      active = e.key === 'ArrowDown' ? (active + 1) % n : (active <= 0 ? n - 1 : active - 1);
+      show();
+    } else if (e.key === 'Escape') {
+      close();
+    } else if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
+      e.preventDefault();
+      if (active >= 0 && options[active]) pick(options[active]); else commit();
+    }
+  });
+  input.addEventListener('blur', commit);
   draw();
-  return h('div', { class: 'field' }, h('div', { class: 'label' }, label, ' ', sourceBadge(key)), list, input,
-    hintKey ? h('p', { class: 'hint' }, t(hintKey)) : null);
+  return h('div', { class: 'field' }, h('div', { class: 'label' }, label, ' ', sourceBadge(key)), list,
+    h('div', { class: 'combo' }, input, box), hintKey ? h('p', { class: 'hint' }, t(hintKey)) : null);
 }
 
 function renderReview() {
@@ -359,24 +701,27 @@ function renderReview() {
   sec.hidden = false;
   const clinician = state.mode === 'clinician';
   const regions = Object.keys(state.status?.regions || {});
+  const analysed = f.mode !== null;
   const notes = [];
   if (f.aiSkipped) notes.push(t('review.ai_off_unavailable'));
   if (f.fallback) notes.push(t(`review.fallback_${f.fallback}`));
   if (f.mode === 'no-llm') notes.push(t('review.no_llm_fields'));
   if (f.mode === 'no-model') notes.push(t('review.no_model_fields'));
   const noModel = f.mode === 'no-model';
+  const mine = (k) => f.user.scalars.add(k);
 
   const numInput = (key, attrs) => h('input', { type: 'number', inputmode: 'numeric', value: num(f[key]), ...attrs,
-    oninput: (e) => { f[key] = e.target.value === '' || !e.target.validity.valid ? null : Number(e.target.value); } });
+    oninput: (e) => { mine(key); f[key] = e.target.value === '' || !e.target.validity.valid ? null : Number(e.target.value); } });
 
-  sec.replaceChildren(
+  fill(sec,
     h('h2', { id: 'review-title' }, h('span', { class: 'step' }, '2'), ' ', t('review.title')),
-    h('p', { class: 'hint' }, t(noModel ? 'review.hint_browser' : 'review.hint')),
+    h('p', { class: 'hint' }, t(!analysed ? 'review.start_hint' : noModel ? 'review.hint_browser' : 'review.hint')),
     notes.map((n) => h('p', { class: 'note' }, n)),
+    h('div', { id: 'pack-note', class: 'pack-note', hidden: true }),
     h('div', { class: 'field' },
       h('label', { for: 'text-en', class: 'label' }, t(f.language === 'el' && !noModel ? 'review.translation' : 'review.text'), ' ',
         sourceBadge('text_en')),
-      h('textarea', { id: 'text-en', rows: 4, autocomplete: 'off', spellcheck: 'false', value: f.text_en,
+      h('textarea', { id: 'text-en', rows: analysed ? 4 : 2, autocomplete: 'off', spellcheck: 'false', value: f.text_en,
         oninput: (e) => { f.text_en = e.target.value; } }),
       f.language === 'el' ? h('p', { class: 'hint' }, t(noModel ? 'review.search_text_hint' : 'review.translation_hint')) : null),
     f.glossary?.length ? h('details', { class: 'glossary' }, h('summary', {},
@@ -386,22 +731,23 @@ function renderReview() {
       h('div', { class: 'field small' }, h('label', { for: 'age', class: 'label' }, t('review.age'), ' ', sourceBadge('age')),
         numInput('age', { id: 'age', min: 0, max: 120, step: 'any' })),
       h('div', { class: 'field small' }, h('label', { for: 'sex', class: 'label' }, t('review.sex'), ' ', sourceBadge('sex')),
-        h('select', { id: 'sex', onchange: (e) => { f.sex = e.target.value; } },
+        h('select', { id: 'sex', onchange: (e) => { mine('sex'); f.sex = e.target.value; } },
           ['', 'female', 'male'].map((v) => h('option', { value: v, selected: f.sex === v }, t(`sex.${v || 'unknown'}`))))),
       h('div', { class: 'field' }, h('label', { for: 'region', class: 'label' }, t('review.region'), ' ', sourceBadge('region')),
-        h('select', { id: 'region', onchange: (e) => { f.region = e.target.value; } },
+        h('select', { id: 'region', onchange: (e) => { mine('region'); f.region = e.target.value; } },
           h('option', { value: '', selected: !f.region }, t('review.region_all')),
           regions.map((r) => h('option', { value: r, selected: f.region === r }, regionName(r)))))),
-    chipField('conditions', 'review.conditions'),
+    chipField('conditions', 'review.conditions', null, 'conditions'),
     chipField('negated', 'review.negated', 'review.negated_hint'),
     clinician ? [
       chipField('biomarkers', 'review.biomarkers'),
-      chipField('prior_treatments', 'review.prior_treatments'),
+      chipField('prior_treatments', 'review.prior_treatments', null, 'treatments'),
       h('div', { class: 'row' },
         h('div', { class: 'field' }, h('label', { for: 'stage', class: 'label' }, t('review.stage'), ' ', sourceBadge('stage')),
-          h('input', { id: 'stage', type: 'text', autocomplete: 'off', value: f.stage, oninput: (e) => { f.stage = e.target.value; } })),
+          h('input', { id: 'stage', type: 'text', autocomplete: 'off', value: f.stage,
+            oninput: (e) => { mine('stage'); f.stage = e.target.value; } })),
         h('div', { class: 'field small' }, h('label', { for: 'ecog', class: 'label' }, 'ECOG', ' ', sourceBadge('ecog')),
-          h('select', { id: 'ecog', onchange: (e) => { f.ecog = e.target.value === '' ? null : Number(e.target.value); } },
+          h('select', { id: 'ecog', onchange: (e) => { mine('ecog'); f.ecog = e.target.value === '' ? null : Number(e.target.value); } },
             ['', 0, 1, 2, 3, 4, 5].map((v) => h('option', { value: v, selected: num(f.ecog) === String(v) }, v === '' ? '—' : v)))),
         h('div', { class: 'field small' }, h('label', { for: 'lines', class: 'label' }, t('review.prior_lines'), ' ', sourceBadge('prior_lines')),
           numInput('prior_lines', { id: 'lines', min: 0, max: 30, step: 1 }))),
@@ -421,13 +767,16 @@ function renderReview() {
       h('button', { type: 'button', id: 'search', class: 'primary', onclick: runSearch }, t('review.search')),
       h('span', { id: 'search-status', class: 'status', role: 'status', 'aria-live': 'polite' })),
   );
+  renderPackNote();
 }
 
 async function runSearch() {
+  await pendingAdds;
   const f = state.form;
+  const withGreek = (k) => [...new Set([...f[k], ...f[k].map((v) => f.aliases[k][v]).filter(Boolean)])];
   const body = {
-    text_en: f.text_en, conditions: f.conditions, biomarkers: f.biomarkers, prior_treatments: f.prior_treatments,
-    negated: f.negated, age: f.age ?? null, sex: f.sex || null, regions: f.region ? [f.region] : null,
+    text_en: f.text_en, conditions: withGreek('conditions'), biomarkers: withGreek('biomarkers'),
+    prior_treatments: withGreek('prior_treatments'), negated: withGreek('negated'), age: f.age ?? null, sex: f.sex || null, regions: f.region ? [f.region] : null,
     phases: f.phases.length ? f.phases : null, include_closed: f.include_closed, n: 20,
   };
   const btn = $('#search');
@@ -495,7 +844,7 @@ function renderResults() {
   const r = state.results;
   if (!r) { sec.hidden = true; sec.replaceChildren(); return; }
   sec.hidden = false;
-  sec.replaceChildren(
+  fill(sec,
     h('h2', {}, h('span', { class: 'step' }, '3'), ' ', t('results.title')),
     h('p', { class: 'hint' }, r.results.length ? t('results.count', { n: r.results.length, total: r.total_candidates })
       : t('results.none')),
@@ -561,12 +910,15 @@ function sitesByRegion(sites) {
     h('ul', {}, list.map((s) => h('li', {}, [s.name, s.city].filter(Boolean).join(' — '))))));
 }
 
+// The public site has no named people (pages/build.py public_trials): it points to the registry for them.
 function contactList(contacts) {
-  if (!contacts?.length) return h('p', { class: 'muted' }, t('detail.no_contacts'));
-  return h('ul', { class: 'contacts' }, contacts.map((c) => h('li', {},
+  const registry = BROWSER ? h('p', { class: 'hint' }, t('detail.contacts_registry')) : null;
+  if (!contacts?.length) return registry || h('p', { class: 'muted' }, t('detail.no_contacts'));
+  return h('div', {}, h('ul', { class: 'contacts' }, contacts.map((c) => h('li', {},
     h('strong', {}, c.name || '—'), c.role ? ` (${c.role})` : '',
     c.phone ? [' · ', h('a', { href: `tel:${String(c.phone).replace(/[^\d+]/g, '')}` }, c.phone)] : null,
-    c.email && /^[^\s@<>]+@[^\s@<>]+$/.test(c.email) ? [' · ', h('a', { href: `mailto:${c.email}` }, c.email)] : null)));
+    c.email && /^[^\s@<>]+@[^\s@<>]+$/.test(c.email) ? [' · ', h('a', { href: `mailto:${c.email}` }, c.email)] : null))),
+  registry);
 }
 
 function simplifyBlock(tr) {
@@ -679,13 +1031,15 @@ function init() {
   for (const b of $$('[data-mode]')) b.addEventListener('click', () => {
     state.mode = b.dataset.mode; prefs.set('mode', state.mode); renderAll(); });
   $('#llm-button').addEventListener('click', openLlmDialog);
-  $('#llm-button').hidden = BROWSER; // the search pack (step 6c) will use this button on the static site
+  $('#llm-dialog').addEventListener('close', () => { if (BROWSER) endPackIntro(); });
+  $('#llm-button').hidden = BROWSER; // on the static site: the search pack's button, once pack.json is found
   $('#analyse').addEventListener('click', analyse);
   $('#description').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) analyse(); });
   $('#detail').addEventListener('click', (e) => { if (e.target.id === 'detail') closeDetail(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#detail').hidden) closeDetail(); });
   window.addEventListener('hashchange', route);
-  setLang(state.lang).then(refreshStatus).then(route);
+  state.form = emptyForm();
+  setLang(state.lang).then(refreshStatus).then(route).then(initPack);
 }
 
 init();

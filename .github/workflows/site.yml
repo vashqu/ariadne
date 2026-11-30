@@ -1,0 +1,174 @@
+# The static site on GitHub Pages (DESIGN §10 step 6d).
+#
+#   every Monday     download both registries, rebuild the index, test, deploy, save the data for next week
+#   push to main     rebuild the site from the last saved data (no download), test, deploy
+#   run now          the same as Monday ("refresh" unticked: as a push)
+#
+# The data between runs (data/trials.db with the raw registry records, and the embedding cache) is kept as assets
+# of the "data" release, newest first; a new copy is uploaded before the old one is removed. If a registry can't
+# be reached, its last good data is kept and the other is still refreshed (the footer shows each source's date).
+# No named people are stored or published (ingest/privacy.py): investigators and contacts are removed while
+# downloading, the saved database is checked before upload, and the site's trial records keep only organisations'
+# functional contacts. If any step fails, nothing is deployed or saved and the live site stays as it was.
+# Third-party actions are pinned by commit; every job gets only the permissions it needs.
+
+name: Site
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"  # Mondays 04:17 UTC
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: Download the registries again
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+env:
+  DATA_RELEASE: data
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      refreshed: ${{ steps.refresh.outcome == 'success' }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REFRESH: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 24  # the parity tests run the JavaScript engine
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Restore the last saved data
+        run: |
+          mkdir -p data
+          for kind in trials embed_cache; do
+            name=$(gh release view "$DATA_RELEASE" -R "$GITHUB_REPOSITORY" --json assets \
+                   --jq "[.assets[].name | select(startswith(\"$kind-\"))] | sort | last // empty")
+            if [ -z "$name" ]; then echo "::error::no $kind asset in the '$DATA_RELEASE' release"; exit 1; fi
+            gh release download "$DATA_RELEASE" -R "$GITHUB_REPOSITORY" --pattern "$name" --dir data
+            case "$kind" in trials) mv "data/$name" data/trials.db ;; *) mv "data/$name" data/embed_cache.sqlite ;; esac
+            echo "restored $name"
+          done
+
+      - name: Download the registries
+        id: refresh
+        if: env.REFRESH == 'true'
+        run: uv run python -m ingest --no-personal-data --keep-going --min-ratio 0.8
+
+      - name: Check that the data holds no personal data
+        run: uv run python -m ingest.privacy data/trials.db
+
+      - name: Cache the MedCPT article encoder
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('core/embed.py', 'core/translate.py') }}
+
+      - name: Build the index
+        run: uv run python -m index
+
+      - name: Download the TREC topics (the parity test's English cases; skipped if the site is down)
+        run: uv run python -c "from evals import trec; trec.download()" || echo "::warning::TREC topics not downloaded"
+
+      - name: Tests (including the JavaScript engine against Python)
+        run: uv run pytest -q
+
+      - name: Check the hosted search pack
+        run: |
+          if jq -e .hosted pages/search_pack.json > /dev/null; then uv run python -m pages.hosted
+          else echo "the search pack isn't published yet: the site is built without it"; fi
+
+      - name: Build the site
+        run: uv run python -m pages.build
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: _site
+
+      - name: Keep the new data for the save job
+        if: steps.refresh.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: data
+          path: |
+            data/trials.db
+            data/embed_cache.sqlite
+          retention-days: 3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+
+  save-data:
+    needs: [build, deploy]
+    if: needs.build.outputs.refreshed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: data
+          path: data
+
+      - name: Upload the new data, then remove the older copies
+        run: |
+          stamp=$(date -u +%Y-%m-%dT%H%MZ)
+          cp data/trials.db "trials-$stamp.db"
+          cp data/embed_cache.sqlite "embed_cache-$stamp.sqlite"
+          gh release upload "$DATA_RELEASE" -R "$GITHUB_REPOSITORY" "trials-$stamp.db" "embed_cache-$stamp.sqlite"
+          gh release view "$DATA_RELEASE" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' |
+            grep -v -e "-$stamp\." | while read -r old; do
+              gh release delete-asset "$DATA_RELEASE" "$old" -R "$GITHUB_REPOSITORY" --yes
+            done
+
+  keepalive:
+    # GitHub turns scheduled workflows off after 60 days without repository activity; re-enabling counts as
+    # activity for the schedule, without a commit.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/site.yml/enable"

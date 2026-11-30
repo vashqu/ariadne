@@ -2,9 +2,10 @@
 // /api/status, /api/parse, /api/search and /api/trial/<id>, with the same JSON. Everything runs on this device; the
 // only network requests are for the site's own data files (data/), never with any text from the user.
 import { initRegions } from './demographics.js';
-import { initGlossary } from './glossary.js';
+import { compileSpecs, initGlossary, toEnglish } from './glossary.js';
+import { isGreek } from './demographics.js';
 import { initNegation } from './negation.js';
-import { parseNoModel, profileQueries } from './parse.js';
+import { parseNoModel, parseTranslated, profileQueries } from './parse.js';
 import { defaultWarnTerms, search } from './search.js';
 import { initText } from './text.js';
 
@@ -47,6 +48,11 @@ export async function createEngine({ loadJson, loadBuffer, today = () => new Dat
   const S = lex.search;
   const shards = {};
   const byId = {};
+  let suggestionData = null;
+  async function loadSuggestions() {
+    suggestionData ??= loadJson('suggestions.json').then((s) => ({ ...s, compiled: compileSpecs(s.names) }));
+    return suggestionData;
+  }
 
   function shard(name) {
     shards[name] ??= (async () => {
@@ -82,9 +88,11 @@ export async function createEngine({ loadJson, loadBuffer, today = () => new Dat
         regions: lex.regions.names, phases: S.phases, llm: null };
     },
 
-    parse(body) {
+    // `translate` (the search pack's Opus-MT, sentences → English): the local app's no-LLM mode; without it, no model.
+    parse(body, { translate = null } = {}) {
       const text = body?.text;
       if (typeof text !== 'string' || !text.length || text.length > 20000) throw httpError(422, 'invalid text');
+      if (translate) return parseTranslated(text, translate).then((r) => ({ ...r, fallback: null }));
       return { ...parseNoModel(text), fallback: null };
     },
 
@@ -111,6 +119,21 @@ export async function createEngine({ loadJson, loadBuffer, today = () => new Dat
       const [last, stale] = freshness();
       return { results: resp.results.map(card), total_candidates: resp.total_candidates, data_last_updated: last,
         data_stale: stale, queries };
+    },
+
+    // Condition and treatment names for the fields' dropdowns (data/suggestions.json).
+    async suggestions() {
+      const { conditions, treatments } = await loadSuggestions();
+      return { conditions, treatments };
+    },
+
+    // Greek typed into a field → English with the glossary and the official CTIS names (core/conditions.convert_field).
+    async convert(body) {
+      const text = typeof body?.text === 'string' ? body.text.split(/\s+/u).filter(Boolean).join(' ') : '';
+      if (!text.length || text.length > 500) throw httpError(422, 'invalid text');
+      if (!isGreek(text)) return { text, applied: [], changed: false, method: null };
+      const [out, applied] = toEnglish(text, true, (await loadSuggestions()).compiled);
+      return { text: out, applied, changed: out !== text, method: out !== text ? 'glossary' : null };
     },
 
     async trial(id) {

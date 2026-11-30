@@ -46,12 +46,13 @@
 
   <div class="banner" role="note">
     <strong data-i18n="notice.not_advice_title"></strong>
-    <span data-i18n="notice.not_advice"></span>
+    <span data-i18n-links="notice.not_advice"></span>
   </div>
 
   <main>
     <section id="step-describe" class="panel" aria-labelledby="describe-title">
-      <h2 id="describe-title"><span class="step">1</span> <span data-i18n="describe.title"></span></h2>
+      <h2 id="describe-title"><span class="step">1</span> <span data-i18n="describe.title"></span>
+        <span class="optional" data-i18n="describe.optional"></span></h2>
       <p class="hint" data-i18n="describe.hint"></p>
       <textarea id="description" rows="5" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="20000"
                 data-i18n-placeholder="describe.placeholder" aria-labelledby="describe-title"></textarea>
@@ -62,7 +63,7 @@
       </div>
     </section>
 
-    <section id="step-review" class="panel" hidden aria-labelledby="review-title"></section>
+    <section id="step-review" class="panel" aria-labelledby="review-title"></section>
     <section id="results" hidden aria-live="polite"></section>
   </main>
 

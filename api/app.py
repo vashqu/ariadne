@@ -19,6 +19,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from core.conditions import compile_names, convert_field, suggestions
+from core.demographics import is_greek
+from core.glossary import expand, find
 from core.parse import parse, profile_queries
 from core.schema import PatientProfile
 from core.search import OPEN_STATUSES, Filters, SearchIndex, default_warn_terms
@@ -55,6 +58,10 @@ class SearchIn(BaseModel):
     phases: list[str] | None = None
     include_closed: bool = False
     n: int = Field(20, ge=1, le=50)
+
+
+class ConvertIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
 
 
 class SimplifyIn(BaseModel):
@@ -179,6 +186,32 @@ def create_app(index=None, llm: Callable | None = None, translate: Callable | No
             out = run_search(get_index(), body)
         if out is None:
             raise HTTPException(400, "nothing to search for")
+        return out
+
+    def get_suggestions():
+        if "suggestions" not in state:
+            ix = get_index()
+            all_trials = [t for name in ix.manifest["shards"] for t in ix.shard(name).trials]
+            state["suggestions"] = suggestions(ix.shard("open").trials, all_trials)
+            state["names"] = compile_names(state["suggestions"]["names"])
+        return state["suggestions"]
+
+    @app.get("/api/suggestions")
+    def suggestions_endpoint():
+        return get_suggestions()
+
+    @app.post("/api/convert")
+    def convert_endpoint(body: ConvertIn):
+        """Greek typed into a field → English: glossary + official CTIS names; if Greek words remain and Opus-MT is
+        on this computer, Opus-MT translates the whole value instead."""
+        get_suggestions()
+        out = convert_field(body.text, state["names"])
+        if is_greek(body.text) and is_greek(out["text"]) and (translate or model_ops.opus_mt_cached()):
+            text = " ".join(body.text.split())
+            from core.parse import _opus_translate
+            with llm_lock:
+                out = {"text": (translate or _opus_translate)(expand(text, find(text))).strip(" ."),
+                       "applied": [], "changed": True, "method": "opus-mt"}
         return out
 
     @app.get("/api/trial/{trial_id}")

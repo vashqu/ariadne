@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS trials (
     record_json  TEXT NOT NULL      -- merged record (JSON)
 );
 CREATE INDEX IF NOT EXISTS idx_trials_status ON trials(status_tag);
+CREATE TABLE IF NOT EXISTS fetch_log (
+    source       TEXT PRIMARY KEY,  -- 'ctgov' | 'ctis'
+    last_success TEXT NOT NULL      -- end of the last complete download (shown in the footer)
+);
 """
 
 
@@ -47,6 +51,12 @@ def connect(path: Path = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
     return conn
+
+
+def record_success(conn: sqlite3.Connection, source: str) -> None:
+    """A complete download of `source`: its date in the footer moves even when no trial changed."""
+    conn.execute("INSERT OR REPLACE INTO fetch_log(source, last_success) VALUES (?, ?)", (source, now_iso()))
+    conn.commit()
 
 
 def compress(text: str) -> bytes:

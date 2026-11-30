@@ -1,0 +1,19 @@
+# The converter environment for pages/pack.py (Python 3.12), exactly as the published search pack was built.
+# torch 2.5.1: newer torch needs onnxscript for the ONNX export. optimum: the commit the Transformers.js conversion
+# scripts pin (scripts/requirements.txt), the export settings the pack follows.
+torch==2.5.1
+transformers==4.49.0
+optimum @ git+https://github.com/huggingface/optimum.git@b04feaea78cda58d79b8da67dca3fd0c4ab33435
+onnx==1.17.0
+onnxruntime==1.20.1
+onnxslim==0.1.48
+sentencepiece==0.2.3
+tokenizers==0.21.4
+huggingface_hub==0.36.2
+hf_xet==1.8.0
+numpy==2.2.6
+protobuf==7.36.2
+safetensors==0.8.0
+sympy==1.13.1
+tqdm==4.67.1
+accelerate==1.15.0  # newest with torch 2.5.1; optimum needs it to store the shared embeddings once

@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from .common import PoliteClient, compress, now_iso
+from .common import PoliteClient, compress, now_iso, record_success
+from .privacy import scrub_ctis
 
 BASE = "https://euclinicaltrials.eu/ctis-public-api"
 GREECE_MSC = 300
@@ -34,7 +35,7 @@ def list_trials(client: PoliteClient, log=print) -> list[dict]:
         page += 1
 
 
-def fetch(conn: sqlite3.Connection, log=print) -> int:
+def fetch(conn: sqlite3.Connection, log=print, personal_data: bool = True) -> int:
     client = PoliteClient(min_interval=0.3)
     try:
         listing = list_trials(client, log)
@@ -47,12 +48,13 @@ def fetch(conn: sqlite3.Connection, log=print) -> int:
             full = client.get(f"{BASE}/retrieve/{ct}").json()
             conn.execute(
                 "INSERT OR REPLACE INTO raw_ctis(ct_number,last_updated,json_z,fetched_at) VALUES (?,?,?,?)",
-                (ct, t.get("lastUpdated") or "", compress(json.dumps(full)), now_iso()),
+                (ct, t.get("lastUpdated") or "", compress(json.dumps(full if personal_data else scrub_ctis(full))), now_iso()),
             )
             if i % 50 == 0 or i == len(todo):
                 conn.commit()
                 log(f"[ctis] retrieved {i}/{len(todo)}")
         conn.commit()
+        record_success(conn, "ctis")
     finally:
         client.close()
     return len(listing)

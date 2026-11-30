@@ -26,11 +26,13 @@ import hashlib
 import json
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from core import glossary
+from core.conditions import greek_english_pairs
 from core.demographics import age_sex, is_greek, region_from_text
 from core.embed import QUERY_MAX_TOKENS, QueryEncoder
 from core.negation import detect
@@ -55,7 +57,11 @@ PACK_TRANSLATIONS = {
     "onnx-tc-big-el-en-q8-beam4": "Opus-MT big 8-bit, 4 beams",
     "onnx-grk-en-q8-greedy": "Opus-MT small (grk-en) 8-bit, greedy",
     "onnx-grk-en-q8-beam4": "Opus-MT small (grk-en) 8-bit, 4 beams",
+    # the same model run by the site itself (Transformers.js, WebAssembly, merged decoder), from tests/test_pack_e2e.py
+    "browser-tc-big-el-en-q8-greedy": "Opus-MT big 8-bit, greedy, in the browser",
 }
+PYTHON_PACK, BROWSER_PACK = ("Pack · Opus-MT big 8-bit, greedy + MedCPT 8-bit",
+                             "Pack · Opus-MT big 8-bit, greedy, in the browser + MedCPT 8-bit")
 
 
 def _key(text: str) -> str:
@@ -74,11 +80,19 @@ def opus_source(text: str) -> str:
 
 # --- no model ---------------------------------------------------------------------------------------
 
+@lru_cache(maxsize=1)
+def ctis_names() -> list:
+    """The official Greek → English condition names of the CTIS trials in the real index (core/conditions.py)."""
+    ix = SearchIndex()
+    trials = [t for name in ix.manifest["shards"] for t in ix.shard(name).trials]
+    return glossary.compile_specs(glossary.make_specs(greek_english_pairs(trials)))
+
+
 def no_model_profile(text: str, mode: str) -> PatientProfile:
     """mode: raw (Greek as typed) | abbreviations (glossary abbreviations only) | terms (what the site ships,
-    core.parse.parse_no_model)."""
-    if mode == "terms":
-        return parse_no_model(text).profile
+    core.parse.parse_no_model) | names (terms + the official CTIS condition names)."""
+    if mode in ("terms", "names"):
+        return parse_no_model(text, names=ctis_names() if mode == "names" else None).profile
     text = " ".join(text.split())
     age, sex = age_sex(text)
     text_en = glossary.to_english(text, written_terms=False)[0] if mode == "abbreviations" and is_greek(text) else text
@@ -127,8 +141,9 @@ def _cached(name: str):
     return translate, bool(cache)
 
 
-def greek_runs(texts: dict[str, str], index: SearchIndex, q8: OnnxQueryEncoder, qrels, statuses,
+def greek_runs(texts: dict[str, str], index: SearchIndex, q8: OnnxQueryEncoder | None, qrels, statuses,
                english: dict[str, str] | None = None) -> tuple[dict[str, dict], dict[str, float]]:
+    """`q8` None: the reference and the no-model runs only."""
     """Returns (per-run per-topic scores, chrF of each translation against the English original when known)."""
     runs: dict[str, dict] = {}
     chrf: dict[str, float] = {}
@@ -143,8 +158,8 @@ def greek_runs(texts: dict[str, str], index: SearchIndex, q8: OnnxQueryEncoder, 
     ref = translated("Reference: Opus-MT float32, 4 beams", CachedOpus())
     runs["Reference · Opus-MT float32 4 beams + MedCPT float32"] = run_queries(
         "reference", index, _topics(ref, statuses), qrels)
-    index._encoder = q8
-    for name, label in PACK_TRANSLATIONS.items():
+    index._encoder = q8 or fp32
+    for name, label in PACK_TRANSLATIONS.items() if q8 else []:
         translate, ok = _cached(name)
         if not ok:
             continue
@@ -155,7 +170,8 @@ def greek_runs(texts: dict[str, str], index: SearchIndex, q8: OnnxQueryEncoder, 
                 name + "-bm25", index, _topics(prof, statuses), qrels, dense=False)
     index._encoder = fp32
     for mode, label in (("raw", "Greek as typed"), ("abbreviations", "glossary abbreviations → English"),
-                        ("terms", "glossary abbreviations + written-out terms → English")):
+                        ("terms", "glossary abbreviations + written-out terms → English"),
+                        ("names", "glossary + official CTIS condition names → English")):
         prof = {t: no_model_profile(x, mode) for t, x in texts.items()}
         runs[f"No model · {label}"] = run_queries(mode, index, _topics(prof, statuses), qrels, dense=False)
     return runs, chrf
@@ -211,13 +227,14 @@ def export() -> None:
     print(f"[browser] {len(items)} Greek descriptions, {n} sentences → {INPUTS}")
 
 
-def evaluate(q8_path: Path, do_pool: bool) -> None:
-    q8 = OnnxQueryEncoder(q8_path)
+def evaluate(q8_path: Path | None, do_pool: bool) -> None:
+    """Without `q8_path`: the reference and the no-model runs only (report …-browser-no-model.md)."""
+    q8 = OnnxQueryEncoder(q8_path) if q8_path else None
     queries, trec_el = greek_texts()
     trec_en = {t.id: t.text for t in load_topics()}
     english = {t: trec_en[t] for t in trec_el}
     stamp = time.strftime("%Y-%m-%d")
-    path = REPORT_DIR / f"{stamp}-browser.md"
+    path = REPORT_DIR / f"{stamp}-browser{'' if q8 else '-no-model'}.md"
     sections = [f"# Browser version (step 6a): no model vs search pack — {time.strftime('%Y-%m-%d %H:%M')}", "",
                 "See evals/run_browser.py for the configurations. Δ columns compare each run with the first row "
                 "(paired bootstrap, 95% interval)."]
@@ -239,6 +256,15 @@ def evaluate(q8_path: Path, do_pool: bool) -> None:
                  report(res_t, {}, next(iter(res_t)), path, "").split("\n", 2)[2],
                  "Translation quality, chrF against the English original:", ""]
     sections += [f"- {k}: {v:.1f}" for k, v in chrf.items()]
+    if q8 is None:
+        sections += ["", "## No model: written-out terms vs + CTIS names", "",
+                     compare(res_q, "No model · glossary abbreviations + written-out terms → English",
+                             "No model · glossary + official CTIS condition names → English"),
+                     compare(res_t, "No model · glossary abbreviations + written-out terms → English",
+                             "No model · glossary + official CTIS condition names → English")]
+        path.write_text("\n".join(sections) + "\n")
+        print("\n".join(sections) + f"\n→ {path}")
+        return
 
     res_e = english_runs(english, trec, q8, qrels)
     sections += ["", "## English TREC topics (same 125)", "", report(res_e, {}, next(iter(res_e)), path, "").split("\n", 2)[2]]
@@ -251,6 +277,11 @@ def evaluate(q8_path: Path, do_pool: bool) -> None:
             if k.startswith("Pack"):
                 sections.append(compare(res, best_none, k))
     sections.append(compare(res_e, "No model · BM25 only", "Pack · BM25 + MedCPT 8-bit"))
+    if BROWSER_PACK in res_q:
+        sections += ["", "## The pack in the browser vs in Python", "",
+                     "Same 8-bit files; WebAssembly and native onnxruntime round differently, which can change a word "
+                     "where two are nearly tied.", ""]
+        sections += [compare(res, PYTHON_PACK, BROWSER_PACK) for res in (res_q, res_t)]
 
     sections += ["", "## Speed (this machine, native)", "", "- " + encode_speed(q8, [q for p in queries.values()
                                                                                   for q in split_sentences(p)][:60])]
@@ -267,7 +298,8 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("export")
     ev = sub.add_parser("eval")
-    ev.add_argument("--medcpt-q8", type=Path, required=True, help="MedCPT query encoder, model_quantized.onnx")
+    ev.add_argument("--medcpt-q8", type=Path, help="MedCPT query encoder, model_quantized.onnx (without it: the "
+                    "reference and the no-model runs only)")
     ev.add_argument("--pool", action="store_true", help="add the no-model runs' top 10 to evals/greek_judgments.md for grading")
     a = ap.parse_args()
     export() if a.cmd == "export" else evaluate(a.medcpt_q8, a.pool)

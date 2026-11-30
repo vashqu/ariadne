@@ -2,7 +2,7 @@
 import { isGreek } from './demographics.js';
 import { NW, W, escapeRe, squash, stripAccents } from './text.js';
 
-let G, ABBR_RE, TERMS;
+let G, ABBR_RE, TERMS, SEP;
 const LOOKALIKE = Object.fromEntries([...'ABEHIKMNOPTXYZ'].map((c, i) => [c, 'ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ'[i]]));
 const CAPS_TOKEN = new RegExp(`(?<!${W})[A-ZΑ-Ω][A-ZΑ-Ω]+(?!${W})`, 'gu');
 const LOOKALIKE_ONLY = /^[ABEHIKMNOPTXYZΑ-Ω]+$/u;
@@ -13,12 +13,16 @@ export function initGlossary(lex) {
     G[abbr] = list.map(([greek, english, rule]) => ({ abbr, greek, english, rule }));
   }
   ABBR_RE = lex.order.length ? new RegExp(`(?<!${W})(${lex.order.map(escapeRe).join('|')})(?!${W})`, 'gu') : null;
-  const fw = `(?:${lex.function_words.join('|')})`;
-  const sep = `${NW}+(?:${fw}${NW}+)?`;
-  TERMS = lex.terms.map(([spec, english]) => {
+  SEP = `${NW}+(?:(?:${lex.function_words.join('|')})${NW}+)?`;
+  TERMS = compileSpecs(lex.terms);
+}
+
+// [[[stem, anyEnding], ...], english] lists (core/glossary.make_specs) → patterns, as compile_specs in Python.
+export function compileSpecs(specs) {
+  return specs.map(([spec, english]) => {
     const parts = spec.map(([stem, anyEnd]) => Array.from(escapeRe(stem), (c) => ('σς'.includes(c) ? '[σς]' : c)).join('')
       + (anyEnd ? `${W}*` : ''));
-    return [new RegExp(`(?<!${W})${parts.join(sep)}(?!${W})`, 'gu'), english];
+    return [new RegExp(`(?<!${W})${parts.join(SEP)}(?!${W})`, 'gu'), english, spec.map(([stem]) => stem).join(' ').length];
   });
 }
 
@@ -43,7 +47,18 @@ export function find(text) {
   });
 }
 
-export function toEnglish(text, writtenTerms = true) {
+// Resolved abbreviations written out in Greek (for the translator), as glossary.expand in Python.
+export function expand(text, hits) {
+  const out = [];
+  let pos = 0;
+  for (const h of hits) {
+    if (h.reading) { out.push(text.slice(pos, h.start), h.reading.greek); pos = h.end; }
+  }
+  return out.join('') + text.slice(pos);
+}
+
+// `names`: extra compiled terms (the official CTIS condition names), after the glossary's own.
+export function toEnglish(text, writtenTerms = true, names = null) {
   text = squash(text);
   const applied = [];
   let out = [];
@@ -60,7 +75,9 @@ export function toEnglish(text, writtenTerms = true) {
     const low = stripAccents(text).toLowerCase();
     if (low.length !== text.length) text = low;
     const spans = [];
-    for (const [rx, english] of TERMS) {
+    // with names, all terms longest first (stable sort: the glossary wins ties), as in Python
+    const patterns = names ? [...TERMS, ...names].sort((a, b) => b[2] - a[2]) : TERMS;
+    for (const [rx, english] of patterns) {
       for (const m of low.matchAll(rx)) {
         const s = m.index;
         const e = s + m[0].length;

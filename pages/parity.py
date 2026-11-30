@@ -4,7 +4,8 @@
 
 tests/test_engine_parity.py writes this fixture, runs tests/js/parity.mjs on it with the built site's data and
 requires identical results: tokens, stems, negation, age/sex/region, glossary, the parsed profile, the queries and
-the full /api/search response (BM25 path, which is what the site runs without the search pack). With --dense, a few
+the full /api/search response (BM25 path, which is what the site runs without the search pack), and the search
+pack's parser (what the translator gets, and the parse with a stand-in translator that marks each sentence). With --dense, a few
 searches also use MedCPT query vectors (computed here); those are compared by ranking overlap, because float32 dot
 products summed in a different order can swap near-ties.
 """
@@ -17,16 +18,18 @@ from dataclasses import asdict
 from pathlib import Path
 
 from api.app import SearchIn, run_search
+from core.conditions import compile_names, convert_field, suggestions
 from core.demographics import age_sex, is_greek, region_from_text, sentences
-from core.glossary import to_english
+from core.glossary import expand, find, to_english
 from core.negation import detect
-from core.parse import parse_no_model, profile_queries
+from core.parse import parse, parse_no_model, profile_queries
 from core.search import SearchIndex
 from core.text import _TOKEN_RE, normalize, stem, tokenize
+from core.translate import split_sentences
 from evals.greek_queries import load_queries
 from evals.run_eval import load_greek
 from evals.run_parse import load_gold
-from evals.trec import load_topics
+from evals.trec import TREC_DIR, load_topics
 
 EDGE_CASES = [
     "62yo woman, HER2-negative breast cancer, no brain metastases, no prior immunotherapy",
@@ -53,6 +56,11 @@ def _parse_json(r) -> dict:
             "sources": r.sources}
 
 
+def marked(source: str) -> str:
+    """Stand-in translator for the search pack's parser (tests/js/parity.mjs marks the same way)."""
+    return " ".join(f"[{s}]" for s in split_sentences(source))
+
+
 def _body(profile: dict, **extra) -> dict:
     body = {"text_en": profile["text_en"], "conditions": profile.get("conditions", []),
             "biomarkers": profile.get("biomarkers", []), "prior_treatments": profile.get("prior_treatments", []),
@@ -65,9 +73,10 @@ def _body(profile: dict, **extra) -> dict:
 def build(index: SearchIndex, dense: bool = False) -> dict:
     queries = load_queries()
     greek_trec = load_greek(include_drafts=False)
-    english = {t.id: t.text for t in load_topics()}
+    # the English TREC originals of the Greek topics, when downloaded (evals.trec.download; the Action does)
+    english = {t.id: t.text for t in load_topics()} if (TREC_DIR / "topics2022.xml").exists() else {}
     texts = [*EDGE_CASES, *(q["el"] for q in queries.values()), *greek_trec.values(),
-             *(english[t] for t in greek_trec)]
+             *(english[t] for t in greek_trec if t in english)]
 
     text_cases, search_cases = [], []
     for i, text in enumerate(texts):
@@ -78,6 +87,8 @@ def build(index: SearchIndex, dense: bool = False) -> dict:
             "region": region_from_text(text), "sentences": sentences(text), "negation": asdict(detect(text)),
             "glossary": list(to_english(text)), "parse": _parse_json(r),
             "queries": profile_queries(p, extra="both", negation="rule"),
+            "mt_input": split_sentences(expand(" ".join(text.split()), find(" ".join(text.split())))),
+            "parse_translated": _parse_json(parse(text, use_llm=False, translate=marked)),
         })
         extra = {}
         if i % 7 == 3:
@@ -108,6 +119,16 @@ def build(index: SearchIndex, dense: bool = False) -> dict:
             resp = run_search(index, SearchIn(**case["body"]), use_dense=True, qvecs=qvecs)
             dense_cases.append({"body": case["body"], "qvecs": qvecs.tolist(), "response": resp})
 
+    # Greek typed into the fields: every Greek condition name of the open trials, a few in other grammatical forms,
+    # and some treatment names (not Greek: returned unchanged).
+    all_trials = [t for name in index.manifest["shards"] for t in index.shard(name).trials]
+    sugg = suggestions(index.shard("open").trials, all_trials)
+    names = compile_names(sugg["names"])
+    field_texts = [c[0] for c in sugg["conditions"] if c[2]] + [
+        "πολλαπλού μυελώματος", "καρκίνου του πνεύμονα", "ατοπικής δερματίτιδας", "ΣΔ2", "καρκίνος μαστού",
+        "ελκώδης κολίτιδα", "Πνευμονική αρτηριακή υπέρταση (ΠΑΥ)"] + [t[0] for t in sugg["treatments"][:20]]
+    field_cases = [{"text": x, "converted": convert_field(x, names)} for x in field_texts if len(x) <= 500]
+
     trial_texts, words = [], set()
     for name in index.manifest["shards"]:
         for t in index.shard(name).trials:
@@ -119,7 +140,7 @@ def build(index: SearchIndex, dense: bool = False) -> dict:
                     words.update(_TOKEN_RE.findall(normalize(c)))
                     if name == "open":
                         trial_texts.append([c, tokenize(c)])
-    return {"text_cases": text_cases, "search_cases": search_cases, "dense_cases": dense_cases,
+    return {"text_cases": text_cases, "search_cases": search_cases, "dense_cases": dense_cases, "field_cases": field_cases,
             "trial_texts": trial_texts, "stems": {w: stem(w) for w in sorted(words)}}
 
 

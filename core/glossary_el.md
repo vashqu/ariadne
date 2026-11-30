@@ -1,20 +1,31 @@
 # Greek medical abbreviation glossary
 
 Used before translation (DESIGN §4). Clinicians write `ΑΥ`, `ΧΜΘ`, `ΜΜΚΠ`; Opus-MT leaves them as letters and Qwen sometimes
+
 expands them wrongly (`ΑΥ` → "AF", `ΠΑΥ` → "PAU").
 
 **How it's used**
+
 - Matched as whole words, Greek capitals only (accents ignored), so ordinary lowercase words are never touched.
+
 - **Qwen mode:** the entries found in a description are added to the prompt as hints ("ΑΥ = αρτηριακή υπέρταση = hypertension").
+
 - **Opus-MT mode:** the abbreviation is replaced by its Greek expansion before translation.
+
 - **Rule column:**
+
   - empty: always expand
+
   - `ambiguous`: the same letters have more than one meaning. Qwen gets every reading as a hint and picks from context. Opus-MT leaves the text unchanged.
+
   - `before number`: this reading applies only when a number follows (vital signs: `ΑΣ 15`, `ΣΦ 90/λεπτό`; lab values: `Ca 9.2`).
 
 **How to review:** fix the expansions, delete rows that are wrong or that nobody uses, add missing ones, then change
+
 `no` → `yes` in the last column. For ambiguous rows, decide whether one reading is common enough to be the default
+
 (then clear `ambiguous` on that row and delete the others) or keep them all. Single letters (`Α 64 ετών` = man) are
+
 handled by the age/sex regex, not here.
 
 ## Cardiovascular
@@ -235,3 +246,125 @@ handled by the age/sex regex, not here.
 | ΜΕΘ | μονάδα εντατικής θεραπείας | intensive care unit | | yes |
 | ΜΑΦ | μονάδα αυξημένης φροντίδας | high-dependency unit | | yes |
 | ΕΦ | ενδοφλεβίως | intravenous | | yes |
+
+## Everyday terms (written out, no abbreviation)
+
+Common conditions and treatments as patients write them. Matched in any grammatical form ("καρκίνου του μαστού"),
+
+like the written-out terms above. **Match**: empty = automatic (long words lose their last 3 letters, any ending);
+
+`exact` = only as written (accents and case ignored); or explicit stems, `*` = any ending, where the automatic stem
+
+would match unrelated words (λέμφωμα → λεμφ* would match λεμφαδένες, so `λεμφωμ*`). Review as above: fix, delete,
+
+add, then `no` → `yes`.
+
+| Greek | English | Match | Reviewed |
+|---|---|---|---|
+| καρκίνος του μαστού | breast cancer | καρκιν* μαστου | yes |
+| καρκίνος του πνεύμονα | lung cancer | καρκιν* πνευμονα* | yes |
+| καρκίνος του προστάτη | prostate cancer | καρκιν* προστατη* | yes |
+| καρκίνος του παχέος εντέρου | colon cancer | καρκιν* παχε* εντερ* | yes |
+| καρκίνος του ορθού | rectal cancer | καρκιν* ορθου | yes |
+| καρκίνος του στομάχου | gastric cancer | καρκιν* στομαχ* | yes |
+| καρκίνος του παγκρέατος | pancreatic cancer | καρκιν* παγκρεατ* | yes |
+| καρκίνος των ωοθηκών | ovarian cancer | καρκιν* ωοθηκ* | yes |
+| καρκίνος του τραχήλου της μήτρας | cervical cancer | καρκιν* τραχηλ* μητρ* | yes |
+| καρκίνος του ενδομητρίου | endometrial cancer | καρκιν* ενδομητρι* | yes |
+| καρκίνος του ήπατος | liver cancer | καρκιν* ηπατ* | yes |
+| καρκίνος του νεφρού | kidney cancer | καρκιν* νεφρου | yes |
+| καρκίνος της ουροδόχου κύστης | bladder cancer | καρκιν* ουροδοχ* κυστ* | yes |
+| καρκίνος του θυρεοειδούς | thyroid cancer | καρκιν* θυρεοειδ* | yes |
+| καρκίνος του δέρματος | skin cancer | καρκιν* δερματ* | yes |
+| όγκος του εγκεφάλου | brain tumor | ογκ* εγκεφαλ* | yes |
+| μελάνωμα | melanoma | μελανωμ* | yes |
+| λέμφωμα | lymphoma | λεμφωμ* | yes |
+| λευχαιμία | leukemia | λευχαιμι* | yes |
+| μεταστάσεις στα οστά | bone metastases | μεταστασ* οστα | yes |
+| οστικές μεταστάσεις | bone metastases | οστικ* μεταστασ* | yes |
+| εγκεφαλικές μεταστάσεις | brain metastases | εγκεφαλικ* μεταστασ* | yes |
+| ηπατικές μεταστάσεις | liver metastases | ηπατικ* μεταστασ* | yes |
+| χημειοθεραπεία | chemotherapy | χημειοθεραπει* | yes |
+| ακτινοθεραπεία | radiotherapy | ακτινοθεραπει* | yes |
+| ανοσοθεραπεία | immunotherapy | ανοσοθεραπει* | yes |
+| ορμονοθεραπεία | hormone therapy | ορμονοθεραπει* | yes |
+| μαστεκτομή | mastectomy | μαστεκτομ* | yes |
+| έμφραγμα | infarction | εμφραγμ* | yes |
+| εγκεφαλικό επεισόδιο | stroke | εγκεφαλικ* επεισοδι* | yes |
+| αρρυθμία | arrhythmia | αρρυθμι* | yes |
+| υπέρταση | hypertension | υπερτασ* | yes |
+| υψηλή χοληστερίνη | high cholesterol | υψηλ* χοληστεριν* | yes |
+| διαβήτης | diabetes | διαβητ* | yes |
+| διαβήτης τύπου 1 | type 1 diabetes | διαβητ* τυπ* 1 | yes |
+| διαβήτης τύπου 2 | type 2 diabetes | διαβητ* τυπ* 2 | yes |
+| παχυσαρκία | obesity | παχυσαρκι* | yes |
+| υποθυρεοειδισμός | hypothyroidism | υποθυρεοειδισμ* | yes |
+| υπερθυρεοειδισμός | hyperthyroidism | υπερθυρεοειδισμ* | yes |
+| οστεοπόρωση | osteoporosis | οστεοπορωσ* | yes |
+| άσθμα | asthma | exact | yes |
+| πνευμονία | pneumonia | πνευμονια* | yes |
+| νόσος του Crohn | Crohn's disease | νοσ* crohn | yes |
+| ελκώδης κολίτιδα | ulcerative colitis | ελκωδ* κολιτιδ* | yes |
+| κίρρωση | cirrhosis | κιρρωσ* | yes |
+| ηπατίτιδα | hepatitis | ηπατιτιδ* | yes |
+| λιπώδες ήπαρ | fatty liver disease | λιπωδ* ηπαρ | yes |
+| νεφρική ανεπάρκεια | kidney failure | νεφρικ* ανεπαρκ* | yes |
+| χρόνια νεφρική νόσος | chronic kidney disease | χρονι* νεφρικ* νοσ* | yes |
+| αιμοκάθαρση | hemodialysis | αιμοκαθαρσ* | yes |
+| σκλήρυνση κατά πλάκας | multiple sclerosis | σκληρυνσ* κατα πλακ* | yes |
+| νόσος Πάρκινσον | Parkinson's disease | νοσ* παρκινσον | yes |
+| νόσος Αλτσχάιμερ | Alzheimer's disease | νοσ* αλτσχαιμερ | yes |
+| άνοια | dementia | ανοια* | yes |
+| επιληψία | epilepsy | επιληψι* | yes |
+| ημικρανία | migraine | ημικρανι* | yes |
+| κατάθλιψη | depression | καταθλιψ* | yes |
+| σχιζοφρένεια | schizophrenia | σχιζοφρενει* | yes |
+| διπολική διαταραχή | bipolar disorder | διπολικ* διαταραχ* | yes |
+| αυτισμός | autism | αυτισμ* | yes |
+| ρευματοειδής αρθρίτιδα | rheumatoid arthritis | ρευματοειδ* αρθριτιδ* | yes |
+| ψωρίαση | psoriasis | ψωριαση* | yes |
+| ψωριασική αρθρίτιδα | psoriatic arthritis | ψωριασικ* αρθριτιδ* | yes |
+| ατοπική δερματίτιδα | atopic dermatitis | ατοπικ* δερματιτιδ* | yes |
+| συστηματικός ερυθηματώδης λύκος | systemic lupus erythematosus | συστηματικ* ερυθηματωδ* λυκ* | yes |
+| αναιμία | anemia | αναιμι* | yes |
+| μεσογειακή αναιμία | thalassemia | μεσογειακ* αναιμι* | yes |
+| δρεπανοκυτταρική αναιμία | sickle cell disease | δρεπανοκυτταρικ* αναιμι* | yes |
+| αιμοφιλία | hemophilia | αιμοφιλι* | yes |
+| κυστική ίνωση | cystic fibrosis | κυστικ* ινωσ* | yes |
+| ενδομητρίωση | endometriosis | ενδομητριωσ* | yes |
+| εμμηνόπαυση | menopause | εμμηνοπαυσ* | yes |
+| καρκίνος στο στήθος | breast cancer | καρκιν* στηθ* | yes |
+| καρκίνος στο συκώτι | liver cancer | καρκιν* συκωτι* | yes |
+| καρκίνος στο πάγκρεας | pancreatic cancer | καρκιν* παγκρεας | yes |
+| ορθοκολικός καρκίνος | colorectal cancer | ορθοκολικ* καρκιν* | yes |
+| μεταστάσεις στα κόκαλα | bone metastases | μεταστασ* κοκαλ* | yes |
+| μεταστάσεις στον εγκέφαλο | brain metastases | μεταστασ* εγκεφαλ* | yes |
+| μεταστάσεις στο συκώτι | liver metastases | μεταστασ* συκωτι* | yes |
+| μεταστάσεις στους πνεύμονες | lung metastases | μεταστασ* πνευμον* | yes |
+| πνευμονικές μεταστάσεις | lung metastases | πνευμονικ* μεταστασ* | yes |
+| έμφραγμα του μυοκαρδίου | myocardial infarction | εμφραγμ* μυοκαρδι* | yes |
+| ισχαιμικό εγκεφαλικό | ischemic stroke | ισχαιμικ* εγκεφαλικ* | yes |
+| αιμορραγικό εγκεφαλικό | hemorrhagic stroke | αιμορραγικ* εγκεφαλικ* | yes |
+| καρδιακή ανεπάρκεια | heart failure | καρδιακ* ανεπαρκ* | yes |
+| κολπική μαρμαρυγή | atrial fibrillation | κολπικ* μαρμαρυγ* | yes |
+| στεφανιαία νόσος | coronary artery disease | στεφανιαι* νοσ* | yes |
+| στένωση αορτικής βαλβίδας | aortic valve stenosis | στενωσ* αορτικ* βαλβιδ* | yes |
+| πνευμονική ίνωση | pulmonary fibrosis | πνευμονικ* ινωσ* | yes |
+| ιδιοπαθής πνευμονική ίνωση | idiopathic pulmonary fibrosis | ιδιοπαθ* πνευμονικ* ινωσ* | yes |
+| χρόνια αποφρακτική πνευμονοπάθεια | chronic obstructive pulmonary disease | χρονι* αποφρακτικ* πνευμονοπαθει* | yes |
+| πνευμονική αρτηριακή υπέρταση | pulmonary arterial hypertension | πνευμονικ* αρτηριακ* υπερτασ* | yes |
+| άσθματος | asthma | exact | yes |
+| πνευμονίες | pneumonia | πνευμονιε* | yes |
+| νόσος του Κρον | Crohn's disease | νοσ* κρον | yes |
+| λιπώδης διήθηση του ήπατος | fatty liver disease | λιπωδ* διηθησ* ηπατ* | yes |
+| λίπος στο συκώτι | fatty liver disease | λιπος συκωτι* | yes |
+| πολλαπλό μυέλωμα | multiple myeloma | πολλαπλ* μυελωμ* | yes |
+| χρόνια λεμφοκυτταρική λευχαιμία | chronic lymphocytic leukemia | χρονι* λεμφοκυτταρικ* λευχαιμι* | yes |
+| ήπια γνωστική διαταραχή | mild cognitive impairment | ηπι* γνωστικ* διαταραχ* | yes |
+| Αλτσχάιμερ | Alzheimer's disease | exact | yes |
+| Πάρκινσον | Parkinson's disease | exact | yes |
+| πολλαπλή σκλήρυνση | multiple sclerosis | πολλαπλ* σκληρυνσ* | yes |
+| ινομυαλγία | fibromyalgia | ινομυαλγι* | yes |
+| μυασθένεια gravis | myasthenia gravis | μυασθενει* gravis | yes |
+| γενικευμένη μυασθένεια | generalized myasthenia gravis | γενικευμεν* μυασθενει* | yes |
+| έπαθα εγκεφαλικό | stroke | επαθ* εγκεφαλικο | yes |

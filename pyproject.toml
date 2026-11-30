@@ -3,6 +3,7 @@ name = "ariadne"
 version = "0.1.0"
 description = "ARIADNE: local, privacy-first matcher of patient descriptions to clinical trials in Greece"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.165.0",
@@ -24,7 +25,18 @@ eval = []
 package = false
 default-groups = ["dev", "eval"]
 
+# On Linux (the weekly GitHub Action) torch comes from PyTorch's CPU-only index: the PyPI wheels pull ~2.5 GB of
+# CUDA libraries the runner can't use. macOS and Windows use PyPI as before.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["parity: browser engine vs Python (~40 s, needs Node and data/index)"]
+markers = ["parity: browser engine vs Python (~40 s, needs Node and data/index)",
+           "pack: the search pack in headless Chromium (~3 min; uv run --with playwright==1.65.2 --with onnxruntime pytest -m pack)"]

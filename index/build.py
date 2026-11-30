@@ -130,9 +130,14 @@ def embed_chunks(chunks: list[tuple[str, str]], encoder: embed.ArticleEncoder, c
 # --- build --------------------------------------------------------------------------------------
 
 def data_fetched_at(conn: sqlite3.Connection) -> dict[str, str | None]:
+    """Each source's last complete download (ingest.common.record_success); databases from before that table
+    existed fall back to the newest stored record."""
+    log = {}
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'fetch_log'").fetchone():
+        log = dict(conn.execute("SELECT source, last_success FROM fetch_log").fetchall())
     return {
-        "ctgov": conn.execute("SELECT max(fetched_at) FROM raw_ctgov").fetchone()[0],
-        "ctis": conn.execute("SELECT max(fetched_at) FROM raw_ctis").fetchone()[0],
+        "ctgov": log.get("ctgov") or conn.execute("SELECT max(fetched_at) FROM raw_ctgov").fetchone()[0],
+        "ctis": log.get("ctis") or conn.execute("SELECT max(fetched_at) FROM raw_ctis").fetchone()[0],
     }
 
 

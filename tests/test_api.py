@@ -26,9 +26,21 @@ LLM_REPLY = {"text_en": "My mother is 68, breast cancer, no brain metastases. We
              "ecog": None, "prior_treatments": ["letrozole"], "prior_lines": None, "negated": ["brain metastases"]}
 
 
+TRIAL_GR = {"trial_id": "2024-500001-01-00", "conditions_en": ["Ewing Sarcoma"],
+            "conditions_el": ["Σάρκωμα Ewing (ΣΕ)"], "interventions": ["Drug: Daratumumab", "Placebo"]}
+
+
+class StubShard:
+    def __init__(self, trials):
+        self.trials = trials
+
+
 class StubIndex:
     manifest = {"data_fetched_at": {"ctgov": "2026-11-26T22:00:00", "ctis": "2026-11-26T22:30:00"},
                 "shards": {"open": {"trials": 1}, "closed": {"trials": 0}}}
+
+    def shard(self, name):
+        return StubShard([TRIAL, TRIAL_GR] if name == "open" else [])
 
     def __init__(self):
         self.calls = []
@@ -194,3 +206,31 @@ def test_every_ui_key_is_defined_and_placeholders_match():
     assert used <= defined, sorted(used - defined)
     for key, en, el, _ in locales.load():
         assert set(re.findall(r"\{\w+\}", en)) == set(re.findall(r"\{\w+\}", el)), key
+
+
+def test_page_never_passes_lists_or_nulls_to_replace_children():
+    """replaceChildren prints a list as "[object HTMLParagraphElement]" and null as "null": use fill() for those."""
+    js = (ROOT / "web" / "app.js").read_text()
+    for args in re.findall(r"\.replaceChildren\(([^\n]*)", js):
+        assert args.startswith((")", "h(", "...")), args
+
+
+def test_banner_links_are_placeholders_in_both_languages():
+    rows = {k: (en, el) for k, en, el, _ in locales.load()}
+    en, el = rows["notice.not_advice"]
+    assert "{ctgov}" in en and "{ctis}" in en and "{ctgov}" in el and "{ctis}" in el and "<" not in en + el
+
+
+def test_suggestions_and_field_conversion(setup):
+    client, *_ = setup
+    s = client.get("/api/suggestions").json()
+    assert ["Σάρκωμα Ewing (ΣΕ)", 1, "Ewing Sarcoma"] in s["conditions"] and ["Breast Cancer", 1, None] in s["conditions"]
+    assert [x[0] for x in s["treatments"]] == ["Daratumumab", "Drug X"]  # type prefix dropped, no placebo
+    conv = lambda text: client.post("/api/convert", json={"text": text}).json()
+    # official CTIS name, other grammatical form; the reviewed glossary comes first
+    assert conv("σαρκώματος Ewing") == {"text": "Ewing Sarcoma", "applied": ["σαρκώματος Ewing → Ewing Sarcoma"],
+                                       "changed": True, "method": "glossary"}
+    assert conv("ΣΔ2")["text"] == "type 2 diabetes"
+    assert conv("breast cancer")["changed"] is False
+    assert conv("κάτι εντελώς άγνωστο") == {"text": "translated", "applied": [], "changed": True, "method": "opus-mt"}
+    assert client.post("/api/convert", json={"text": "x" * 501}).status_code == 422

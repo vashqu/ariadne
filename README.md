@@ -15,7 +15,7 @@ See [DESIGN.md](DESIGN.md) for how it works and why.
 - [x] Step 3: evals (TREC English + Greek, hand-written Greek queries; LLM vs no-LLM negation moves to step 4)
 - [x] Step 4: patient-description parsing (Qwen3.5 4B + Pydantic, or glossary + Opus-MT without an LLM)
 - [x] Step 5: web UI (FastAPI + HTML): Greek and English, patient and clinician views, optional AI
-- [ ] Step 6: static version on GitHub Pages: options measured (6a), JavaScript engine done (6b), search pack next
+- [ ] Step 6: static version on GitHub Pages: options measured (6a), JavaScript engine (6b), search pack (6c), weekly refresh + deploy built (6d), not yet live
 
 ## Setup
 
@@ -42,6 +42,34 @@ Static site (search runs in the browser; DESIGN §10 step 6):
 uv run python -m pages.build                              # → _site/
 python3 -m http.server 8000 --bind 127.0.0.1 -d _site     # try it at http://127.0.0.1:8000
 uv run pytest -m parity                                   # the JavaScript engine gives exactly the Python results (~40 s, needs Node)
+```
+
+The optional search pack (Greek → English translation and MedCPT, run in the browser; DESIGN §7, §10 step 6c).
+`pages/pack.py` rebuilds the published model files from the original checkpoints, in its own pinned environment;
+compare the SHA-256 of what it writes with `pages/search_pack.json`:
+
+```bash
+uv venv .cache/pack-venv --python 3.12 && uv pip install --python .cache/pack-venv -r pages/pack-requirements.txt
+.cache/pack-venv/bin/python -m pages.pack .cache/pack     # → .cache/pack/pack/ (414 MB), pages/search_pack.json
+uv run python -m pages.build --pack-dir .cache/pack/pack  # site + pack served from the site itself (local testing)
+uv run --with playwright==1.65.2 --with onnxruntime pytest -m pack   # the pack in headless Chromium (~1 min)
+```
+
+Publishing (DESIGN §10 step 6d). The pack goes to a Hugging Face model repository, pinned by commit in
+`pages/search_pack.json`; from then on `pages.build` uses it by default (`--no-pack` builds without it).
+`.github/workflows/site.yml` refreshes the data every Monday, tests, and deploys to GitHub Pages; it keeps the data
+between runs in the `data` release.
+
+```bash
+.cache/pack-venv/bin/hf auth login                                              # your own token, write access
+.cache/pack-venv/bin/python -m pages.publish_pack .cache/pack/pack --repo <user>/ariadne-search-pack
+uv run python -m pages.hosted                        # what Hugging Face serves = search_pack.json (--full: download all)
+ARIADNE_PACK_HOSTED=1 uv run --with playwright==1.65.2 --with onnxruntime pytest -m pack -k hosted   # in Chromium
+
+# once: the data the first weekly run starts from, then Settings → Pages → Source: GitHub Actions
+stamp=$(date -u +%Y-%m-%dT%H%MZ); cp data/trials.db /tmp/trials-$stamp.db; cp data/embed_cache.sqlite /tmp/embed_cache-$stamp.sqlite
+gh release create data --title "Data for the weekly refresh" --notes "Kept by .github/workflows/site.yml" \
+    --latest=false /tmp/trials-$stamp.db /tmp/embed_cache-$stamp.sqlite
 ```
 
 Search from the command line:
@@ -126,3 +154,18 @@ Re-running `python -m ingest` refreshes the data. Only CTIS trials updated since
 
 - [ClinicalTrials.gov API v2](https://clinicaltrials.gov/data-api/api): studies with a site in Greece
 - [EU CTIS](https://euclinicaltrials.eu): trials with Greece as a member state. Its public API is undocumented and may change. Source: European Medicines Agency.
+
+Reuse: EMA allows reproduction with EMA acknowledged as the source ([legal notice](https://www.ema.europa.eu/en/about-us/legal-notice)).
+The registries also publish named people (investigators, contacts). The local app keeps them on your machine; the
+public site and the `data` release don't (`python -m ingest --no-personal-data`, checked by `python -m ingest.privacy`;
+DESIGN §8).
+
+## License
+
+The code is under the [MIT License](LICENSE). Parts that come from others keep their own licenses:
+
+- Snowball stemmers (`web/vendor/snowball/`): BSD, see `COPYING` there.
+- AI Natural Language Search Option (the optional models, built by `pages/pack.py`): Opus-MT tc-big-el-en by
+  Helsinki-NLP is CC-BY-4.0, and MedCPT by NCBI is public domain. Each model's README lists the attribution and
+  the changes made. The browser runtime is Transformers.js (Apache-2.0) with ONNX Runtime Web (MIT).
+- Trial data belongs to its registries (see Data sources).

@@ -104,43 +104,85 @@ FUNCTION_WORDS = ("του", "της", "των", "τον", "το", "τη", "τη�
 _FUNCTION_RE = "(?:" + "|".join(FUNCTION_WORDS) + ")"
 
 
-def term_specs(path: Path = GLOSSARY_PATH) -> list[tuple[list[tuple[str, bool]], str]]:
-    """Every written-out Greek term of the glossary → its English reading, longest first: [([(stem, any_ending)],
-    english)]. Words longer than 4 letters keep all but their last 3 letters (at least 3) and match any ending, so
-    `καρδιακής ανεπάρκειας` matches `καρδιακή ανεπάρκεια`. Written-out terms are unambiguous even where the
-    abbreviation is not. The browser builds the same patterns from this list (pages/build.py exports it)."""
+Spec = list[tuple[str, bool]]  # [(stem, any_ending)]
+
+
+def make_specs(pairs) -> list[tuple[Spec, str]]:
+    """Written-out Greek terms → English, longest first: [([(stem, any_ending)], english)]. Words longer than 4
+    letters keep all but their last 3 letters (at least 3) and match any ending, so `καρδιακής ανεπάρκειας` matches
+    `καρδιακή ανεπάρκεια`; function words between them are optional. Pairs may carry a third item, the Match column
+    of the everyday terms: "exact" = the words as written; or explicit stems, "λεμφωμ*" / "καρκιν* στομαχ*" (`*` = any
+    ending), where the automatic stem is too short (λέμφωμα → λεμφ* would match λεμφαδένες). The browser builds the
+    same patterns from these lists (pages/build.py exports them)."""
     seen, out = set(), []
-    for entries in load(path).values():
-        for e in entries:
-            words = [w for w in re.findall(r"\w+", e.greek) if not re.fullmatch(_FUNCTION_RE, w)]
-            key = tuple(strip_accents(w.lower()) for w in words)
-            if not words or not e.english or key in seen:
-                continue
-            seen.add(key)
-            spec = []
-            for w in key:
-                if len(w) > 4 and re.fullmatch(r"[α-ως]+", w):
-                    spec.append((w[:max(3, len(w) - 3)], True))
-                else:
-                    spec.append((w, False))
-            out.append((len(" ".join(key)), spec, e.english))
+    for greek, english, *flags in pairs:
+        match = (flags[0] or "") if flags else ""
+        exact = match == "exact"
+        words = [w for w in re.findall(r"\w+", greek) if not re.fullmatch(_FUNCTION_RE, w)]
+        key = tuple(strip_accents(w.lower()) for w in words)
+        if not words or not english or key in seen:
+            continue
+        seen.add(key)
+        if match and not exact:
+            spec = [(strip_accents(st.lower()).rstrip("*"), st.endswith("*")) for st in match.split()]
+            out.append((len(" ".join(key)), spec, english))
+            continue
+        spec = []
+        for w in key:
+            if not exact and len(w) > 4 and re.fullmatch(r"[α-ως]+", w):
+                spec.append((w[:max(3, len(w) - 3)], True))
+            else:
+                spec.append((w, False))
+        out.append((len(" ".join(key)), spec, english))
     return [(spec, en) for _, spec, en in sorted(out, key=lambda x: -x[0])]
 
 
 @lru_cache(maxsize=4)
-def _term_patterns(path: Path = GLOSSARY_PATH) -> list[tuple[re.Pattern, str]]:
-    sep = rf"\W+(?:{_FUNCTION_RE}\W+)?"
+def load_terms(path: Path = GLOSSARY_PATH, drafts: bool = False) -> list[tuple[str, str, str]]:
+    """The everyday terms table (no abbreviation): `| Greek | English | Match | Reviewed |`, Match empty = any
+    ending, `exact` = as written, or explicit stems ("λεμφωμ*"). Reviewed rows only, unless `drafts` (to measure
+    them before review)."""
     out = []
-    for spec, english in term_specs(path):
-        parts = ["".join("[σς]" if c in "σς" else c for c in re.escape(stem)) + (r"\w*" if any_end else "")
-                 for stem, any_end in spec]
-        out.append((re.compile(r"(?<!\w)" + sep.join(parts) + r"(?!\w)"), english))
+    for line in path.read_text().splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) != 4 or cells[0] in ("Greek", "") or set(cells[0]) <= {"-"}:
+            continue
+        greek, english, match, reviewed = cells
+        if reviewed.lower() == "yes" or drafts:
+            out.append((greek, english, match))
     return out
 
 
-def to_english(text: str, written_terms: bool = True, path: Path = GLOSSARY_PATH) -> tuple[str, list[str]]:
+def term_specs(path: Path = GLOSSARY_PATH) -> list[tuple[Spec, str]]:
+    """The glossary's written-out terms (unambiguous even where the abbreviation is not) and its everyday terms."""
+    return make_specs([*((e.greek, e.english) for entries in load(path).values() for e in entries),
+                       *load_terms(path)])
+
+
+def compile_specs(specs: list[tuple[Spec, str]]) -> list[tuple[re.Pattern, str, int]]:
+    """[(pattern, english, length)]; length = the stems joined by spaces, to order terms from different lists."""
+    sep = rf"\W+(?:{_FUNCTION_RE}\W+)?"
+    out = []
+    for spec, english in specs:
+        parts = ["".join("[σς]" if c in "σς" else c for c in re.escape(stem)) + (r"\w*" if any_end else "")
+                 for stem, any_end in spec]
+        out.append((re.compile(r"(?<!\w)" + sep.join(parts) + r"(?!\w)"), english,
+                    len(" ".join(stem for stem, _ in spec))))
+    return out
+
+
+@lru_cache(maxsize=4)
+def _term_patterns(path: Path = GLOSSARY_PATH) -> list[tuple[re.Pattern, str]]:
+    return compile_specs(term_specs(path))
+
+
+def to_english(text: str, written_terms: bool = True, path: Path = GLOSSARY_PATH,
+               names: list[tuple[re.Pattern, str, int]] | None = None) -> tuple[str, list[str]]:
     """No-model Greek → mixed text for the English index: resolved abbreviations, then (optionally) the glossary's
-    written-out terms in any grammatical form, replaced by English. Returns (text, what was replaced)."""
+    written-out terms in any grammatical form, and `names` (compiled extra terms, e.g. the official CTIS condition
+    names, core/conditions.py), replaced by English. With names, all terms are tried longest first (the glossary
+    first on equal length), so "καρκίνος του μαστού" → breast cancer beats "καρκίνος" → cancer; earlier matches win.
+    Returns (text, what was replaced)."""
     text = " ".join(text.split())
     applied: list[str] = []
     out, pos = [], 0
@@ -155,7 +197,10 @@ def to_english(text: str, written_terms: bool = True, path: Path = GLOSSARY_PATH
         if len(low) != len(text):  # can't map positions back (rare): work on the normalized text
             text = low
         spans: list[tuple[int, int, str]] = []
-        for pat, english in _term_patterns(path):
+        patterns = _term_patterns(path)
+        if names:
+            patterns = sorted([*patterns, *names], key=lambda p: -p[2])  # stable: the glossary wins ties
+        for pat, english, _ in patterns:
             for m in pat.finditer(low):
                 if not any(m.start() < e and s < m.end() for s, e, _ in spans):
                     spans.append((m.start(), m.end(), english))

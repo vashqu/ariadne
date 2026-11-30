@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ageSex, isGreek, regionFromText, sentences } from '../../web/engine/demographics.js';
 import { createEngine } from '../../web/engine/engine.js';
-import { toEnglish } from '../../web/engine/glossary.js';
+import { expand, find, toEnglish } from '../../web/engine/glossary.js';
 import { detect } from '../../web/engine/negation.js';
-import { parseNoModel, profileQueries } from '../../web/engine/parse.js';
+import { parseNoModel, parseTranslated, profileQueries, splitSentences } from '../../web/engine/parse.js';
 import { stem, tokenize } from '../../web/engine/text.js';
 
 const [dataDir, fixturePath] = process.argv.slice(2);
@@ -51,7 +51,12 @@ for (const c of fx.text_cases) {
   const parsed = parseNoModel(t);
   check('parse', t, c.parse, parsed);
   check('queries', t, c.queries, profileQueries(parsed.profile));
+  const sq = t.split(/\s+/u).filter(Boolean).join(' ');
+  check('translator input', t, c.mt_input, splitSentences(expand(sq, find(sq))));
+  const marked = async (sentences) => sentences.map((s) => `[${s}]`);
+  check('parse with translator', t, c.parse_translated, await parseTranslated(t, marked));
 }
+for (const c of fx.field_cases) check('field conversion', c.text, c.converted, await engine.convert({ text: c.text }));
 for (const c of fx.search_cases) {
   let got;
   try { got = await engine.search(c.body); } catch (e) { got = { error: String(e) }; }

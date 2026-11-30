@@ -1,0 +1,93 @@
+{
+ "version": 1,
+ "models": {
+  "translator": {
+   "id": "Helsinki-NLP/opus-mt-tc-big-el-en",
+   "revision": "a69108562775c6727edf3540346f9d8900b73634",
+   "license": "CC-BY-4.0"
+  },
+  "encoder": {
+   "id": "ncbi/MedCPT-Query-Encoder",
+   "revision": "d83a36cc6b8e3a5c5e9d9d6ba156808c1643dcbc",
+   "license": "public domain (NCBI/NLM)"
+  }
+ },
+ "bytes": 413919808,
+ "files": [
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/config.json",
+   "bytes": 1120,
+   "sha256": "2df61c8a529ff07fca1e2ad3a5ad603e8fa7927c85cc04a8f8a3aeab3fd621cc"
+  },
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/generation_config.json",
+   "bytes": 301,
+   "sha256": "615f94a6d4048e4e36a4deb53a5568579b34561fed3ed51c2b0d74c94a4cbee1"
+  },
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/source_tokenizer.json",
+   "bytes": 1649592,
+   "sha256": "037431fae67d59378863aa1cda9537744ff5687e680e784855dbbb665e628957"
+  },
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/marian.json",
+   "bytes": 956395,
+   "sha256": "1347af881801e7f1c730a1efac397296b3862e42a437d0a464e977800981c475"
+  },
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/onnx/encoder_model_quantized.onnx",
+   "bytes": 137315115,
+   "sha256": "313c47775399d683108acdbb894a9e190f33281fef40be46b826268c1bfd1f58"
+  },
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/onnx/decoder_model_merged_quantized.onnx",
+   "bytes": 163549452,
+   "sha256": "5103825f61d9837f2a46781bc22cd4282fdc7b16d28f426b7b87b307db4cd42c"
+  },
+  {
+   "path": "Helsinki-NLP/opus-mt-tc-big-el-en/README.md",
+   "bytes": 1497,
+   "sha256": "609b3c44349bc94631808c55b5167d882731ef23b5761d7d2c66a74dcfe19b09"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/config.json",
+   "bytes": 671,
+   "sha256": "984ba1e7ec6245956cc9d4f724361e08169a1d18ac9f900502b5121739ef9b14"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/tokenizer.json",
+   "bytes": 706277,
+   "sha256": "6e046044df8a2fcedb10607075dca187cae61d806c0d80a96c5b81017edc90c9"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/tokenizer_config.json",
+   "bytes": 1488,
+   "sha256": "cabeefb4bbba68c42d40a56bfc1e73dd2e5dfb6e0ca90a66349519c375452d1e"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/special_tokens_map.json",
+   "bytes": 125,
+   "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/onnx/model_quantized.onnx",
+   "bytes": 109735466,
+   "sha256": "d90c6f5a8d8b069111e69888f4a266ab55c00bace3cf0ea9a11c391e5db83d8a"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/README.md",
+   "bytes": 1070,
+   "sha256": "11ea1fccb32db48ab1009bb616dc1cf0e507c41a38e2b4cb4cbedd0b0dcc52d5"
+  },
+  {
+   "path": "ncbi/MedCPT-Query-Encoder/LICENSE",
+   "bytes": 1239,
+   "sha256": "76b0009b86bfcb6dbbe5d51aa95a8103ddb2e9d582dca41c3d88e371175ce34e"
+  }
+ ],
+ "hosted": {
+  "repo": "vashqu/ariadne-search-pack",
+  "revision": "42e7e9a7985b5e4b13cbc2a3a6bc629883767ecd",
+  "base_url": "https://huggingface.co/vashqu/ariadne-search-pack/resolve/42e7e9a7985b5e4b13cbc2a3a6bc629883767ecd/"
+ }
+}

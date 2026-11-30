@@ -135,6 +135,8 @@ def parse(text: str, use_llm: bool = True, model: str = DEFAULT_LLM, use_glossar
     text = " ".join(text.split())
     greek = is_greek(text)
     age, sex = age_sex(text)
+    if age is not None and not 0 <= age <= 120:  # "150 ετών": not an age the profile can hold
+        age = None
     region = region_from_text(text)
     hits = glossary.find(text) if greek and use_glossary else []
     base = {"age": age, "sex": sex, "region": region}
@@ -185,7 +187,7 @@ def parse(text: str, use_llm: bool = True, model: str = DEFAULT_LLM, use_glossar
     return ParseResult(profile, "no-llm", "el" if greek else "en", sorted(set(applied)), sources, notes)
 
 
-def parse_no_model(text: str) -> ParseResult:
+def parse_no_model(text: str, names: list | None = None) -> ParseResult:
     """The static site's parser without any model (DESIGN §10 step 6; web/engine/parse.js is the same in JavaScript).
     Age, sex and region as always; Greek abbreviations and the glossary's written-out terms replaced by English
     (the rest of the Greek stays, and only matches drug names, codes and numbers in the English index); negated
@@ -200,7 +202,7 @@ def parse_no_model(text: str) -> ParseResult:
     applied: list[str] = []
     text_en = text
     if greek:
-        text_en, applied = glossary.to_english(text)
+        text_en, applied = glossary.to_english(text, names=names)
         sources["text_en"] = "glossary"
     negated = detect(text_en).negated
     if negated:
