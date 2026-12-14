@@ -44,6 +44,7 @@ const REGISTRY_LINKS = {
 const prefs = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: preferences just aren't kept */ } },
+  remove(k) { try { localStorage.removeItem(k); } catch { /* as above */ } },
 };
 
 const state = {
@@ -311,6 +312,19 @@ async function removeModel() {
 let pack = null; // engine/pack.js, when the site offers the search pack
 const MB = (bytes) => Math.round(bytes / 1e6);
 const packReady = () => state.pack.status === 'ready' && state.pack.on;
+// All iOS browsers use Safari's engine, which reloads a tab that uses too much memory (iPadOS reports a Mac).
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+
+// Set while the models are loading or loaded, cleared when the page closes normally. Found on the next visit, it
+// means the browser ended the page with the models in memory (iOS does that, then reloads the tab): say so, and
+// stop starting a saved pack by itself on this device, which would end the same way on every visit.
+const PACK_RUNNING = 'pack_running';
+const PACK_MEMORY = 'pack_memory'; // 'low': this device ended the page while the models were loaded
+
+function packEnded() {
+  prefs.remove(PACK_RUNNING);
+  if (state.pack.status === 'ready') prefs.remove(PACK_MEMORY); // it worked this time
+}
 
 async function initPack() {
   if (!BROWSER) return;
@@ -322,9 +336,23 @@ async function initPack() {
     pack = p;
     Object.assign(state.pack, { available: true, bytes: m.bytes, saved: await p.saved() });
   } catch { return; }
+  if (prefs.get(PACK_RUNNING, '')) {
+    prefs.remove(PACK_RUNNING);
+    prefs.set(PACK_MEMORY, 'low');
+    state.pack.reloaded = true;
+  }
+  state.pack.lowMemory = prefs.get(PACK_MEMORY, '') === 'low';
+  if (state.pack.lowMemory) state.pack.on = false; // not started by itself, so the switch shows off; ticking it tries again
   renderAll();
-  if (state.pack.saved && state.pack.on) startPack('saved'); // ready by the time the description is typed
+  if (state.pack.reloaded) openPackDialog(); // explain why the models aren't on
+  else if (state.pack.saved && state.pack.on) startPack('saved'); // ready before typing
   else if (prefs.get('pack_intro', '') !== 'seen' && !state.pack.saved && !state.detailId) openPackIntro();
+}
+
+function openPackDialog() {
+  const d = $('#llm-dialog');
+  if (!d.open) d.showModal();
+  renderPackDialog();
 }
 
 // First visit: the choice over the page, once. Closing it in any way (Not now, Close, Esc) counts as seen; the
@@ -349,7 +377,8 @@ function startPack(mode) {
   s.on = true;
   prefs.set('pack', 'on');
   prefs.set('pack_intro', 'seen'); // chosen: never ask on arrival again
-  Object.assign(s, { status: 'loading', mode, progress: null, error: null });
+  Object.assign(s, { status: 'loading', mode, progress: null, error: null, reloaded: false });
+  prefs.set(PACK_RUNNING, String(Date.now()));
   renderPack();
   s.loading = pack.load(mode, (p) => { s.progress = p; renderPack(); }).then(() => {
     s.status = 'ready';
@@ -358,6 +387,7 @@ function startPack(mode) {
     // a Greek description already analysed without the pack: analyse it again with it
     if (!state.analysing && state.form?.mode === 'no-model' && state.form.language === 'el' && $('#description').value.trim()) analyse();
   }, async (e) => {
+    prefs.remove(PACK_RUNNING);
     s.status = 'none';
     s.error = e.code || 'load';
     if (mode !== 'session') s.saved = await pack.saved();
@@ -368,6 +398,7 @@ function startPack(mode) {
 async function deletePack() {
   if (!confirm(t('pack.delete_confirm', { mb: MB(state.pack.bytes) }))) return;
   await pack.remove();
+  prefs.remove(PACK_RUNNING);
   Object.assign(state.pack, { saved: false, status: 'none', mode: null, progress: null, error: null });
   renderAll();
 }
@@ -392,7 +423,10 @@ function packStatus(inDialog) {
       s.mode !== 'saved' ? h('div', { class: 'actions' },
         h('button', { type: 'button', onclick: () => pack.cancel() }, t('pack.cancel'))) : null];
   }
-  const error = s.error ? h('p', { class: s.error === 'cancelled' ? 'muted' : 'warn' }, t(`pack.error_${s.error}`, { mb })) : null;
+  const error = s.error ? h('p', { class: s.error === 'cancelled' ? 'muted' : 'warn' }, t(`pack.error_${s.error}`, { mb }))
+    : s.reloaded ? h('p', { class: 'warn' }, t('pack.memory_reloaded'))
+      : s.lowMemory && s.status === 'none' ? h('p', { class: 'warn' }, t('pack.memory_low'))
+        : IOS && s.status === 'none' && !s.saved ? h('p', { class: 'muted' }, t('pack.ios')) : null;
   if (s.saved || s.status === 'ready') {
     if (!inDialog) return error;
     return [error, h('p', {}, s.saved ? t('pack.saved', { mb }) : t('pack.ready_session')),
@@ -1032,6 +1066,10 @@ function init() {
     state.mode = b.dataset.mode; prefs.set('mode', state.mode); renderAll(); });
   $('#llm-button').addEventListener('click', openLlmDialog);
   $('#llm-dialog').addEventListener('close', () => { if (BROWSER) endPackIntro(); });
+  if (BROWSER) { // a normal close, reload or navigation: not the browser ending the page (see PACK_RUNNING)
+    addEventListener('pagehide', packEnded);
+    addEventListener('pageshow', (e) => { if (e.persisted && state.pack.status !== 'none') prefs.set(PACK_RUNNING, String(Date.now())); });
+  }
   $('#llm-button').hidden = BROWSER; // on the static site: the search pack's button, once pack.json is found
   $('#analyse').addEventListener('click', analyse);
   $('#description').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) analyse(); });

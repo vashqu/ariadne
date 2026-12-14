@@ -22,6 +22,8 @@ import functools
 import http.server
 import json
 import os
+import signal
+import subprocess
 import threading
 from pathlib import Path
 
@@ -297,6 +299,112 @@ def test_cancel_and_corrupted_file(browser, site_url):
     assert "not downloaded" in page.text_content("#llm-button")
     ctx.close()
     _check_privacy(log, site_url)
+
+
+# Memory: iOS reloads a tab that uses too much (GitHub issue: the page reloaded on search, then the pack downloaded
+# again). WebAssembly memory never shrinks, so its size is the high-water mark. Measured 2026-12-14 in Chromium and
+# WebKit: 977 MB after loading and 1,173 MB after translating with single-file models, 592 / 829 MB with the weights
+# in separate files (pages/pack.py split_weights) and one model at a time (pack-worker.js).
+WASM_HOOK = """() => { if (self.__mems) return; self.__mems = [];
+  WebAssembly.Memory = new Proxy(WebAssembly.Memory, { construct(t, a) { const m = new t(...a); self.__mems.push(m); return m; } }); }"""
+
+
+def test_memory(browser, site_url):
+    log: list = []
+    ctx, page = _page(browser, site_url, log)
+    workers = []
+    page.on("worker", lambda w: (workers.append(w), w.evaluate(WASM_HOOK)))
+    wasm_mb = lambda: max(x for w in workers for x in w.evaluate(  # noqa: E731
+        "() => (self.__mems || []).map((m) => m.buffer.byteLength / 1e6)") or [0])
+    page.click("#llm-button")
+    dialog = page.locator("#llm-dialog")
+    dialog.get_by_role("button", name="Use for this visit").click()
+    page.wait_for_function("() => /: on/.test(document.querySelector('#llm-button').textContent)", timeout=120_000)
+    dialog.get_by_role("button", name="Close").click()
+    after_load = wasm_mb()
+    _analyse(page)
+    assert "My mother" in page.input_value("#text-en")
+    after_translating = wasm_mb()
+    ctx.close()
+    assert 0 < after_load < 700 and after_translating < 900, (after_load, after_translating)
+
+
+def _flag(page, key):
+    return page.evaluate(f"() => localStorage.getItem('{key}')")
+
+
+def _kill_renderers() -> None:
+    """SIGKILL this test's Chromium page processes (only ours: the user's own browser is left alone)."""
+    rows = [r.split(None, 2) for r in subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="],
+                                                     capture_output=True, text=True, check=True).stdout.splitlines()]
+    ours, found = {os.getpid()}, True
+    while found:
+        found = False
+        for pid, ppid, _ in rows:
+            if int(ppid) in ours and int(pid) not in ours:
+                ours.add(int(pid)); found = True
+    killed = [int(pid) for pid, _, cmd in rows if int(pid) in ours and "--type=renderer" in cmd]
+    assert killed, "no Chromium page process found"
+    for pid in killed:
+        os.kill(pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="ends the page process with ps and SIGKILL")
+def test_page_ended_with_the_models_loaded(browser, site_url):
+    """iOS ends a tab that uses too much memory and reloads it. A normal reload isn't that; a crash is."""
+    log: list = []
+    ctx, page = _page(browser, site_url, log)
+    page.click("#llm-button")
+    dialog = page.locator("#llm-dialog")
+    dialog.get_by_role("button", name="Save in this browser").click()
+    page.wait_for_function("() => /: on/.test(document.querySelector('#llm-button').textContent)", timeout=120_000)
+    assert _flag(page, "pack_running")
+    page.reload()  # normal: the saved pack starts again by itself, no notice
+    page.wait_for_function("() => /: on/.test(document.querySelector('#llm-button').textContent)", timeout=120_000)
+    assert not dialog.is_visible() and _flag(page, "pack_memory") is None
+
+    _kill_renderers()  # as iOS does: the tab's process ends with the models in memory, no pagehide
+    page = ctx.new_page()
+    page.goto(site_url)
+    dialog = page.locator("#llm-dialog")
+    dialog.wait_for(state="visible")
+    assert "doesn't have enough memory" in dialog.text_content()
+    page.wait_for_timeout(1500)
+    assert "off" in page.text_content("#llm-button")  # the saved pack didn't start by itself
+    assert _flag(page, "pack_memory") == "low" and _flag(page, "pack_running") is None
+
+    page.reload()  # later visits: still not by itself, and why
+    page.wait_for_function("() => !document.querySelector('#llm-button').hidden")
+    page.wait_for_timeout(1500)
+    assert "off" in page.text_content("#llm-button") and not page.locator("#llm-dialog").is_visible()
+    page.click("#llm-button")
+    dialog = page.locator("#llm-dialog")
+    assert "no longer start by themselves" in dialog.text_content()
+    dialog.get_by_label("Use AI natural language search").check()  # trying again: it works, so the device is fine
+    page.wait_for_function("() => /: on/.test(document.querySelector('#llm-button').textContent)", timeout=120_000)
+    page.reload()
+    page.wait_for_function("() => /: on/.test(document.querySelector('#llm-button').textContent)", timeout=120_000)
+    assert _flag(page, "pack_memory") is None
+    page.once("dialog", lambda d: d.accept())
+    page.click("#llm-button")
+    page.locator("#llm-dialog").get_by_role("button", name="Delete the AI models from this browser").click()
+    page.wait_for_function("() => /not downloaded/.test(document.querySelector('#llm-button').textContent)")
+    ctx.close()
+    _check_privacy(log, site_url)
+
+
+def test_ios_warning(browser, site_url):
+    ua = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+          "CriOS/131.0 Mobile/15E148 Safari/604.1")
+    for agent, shown in ((ua, True), (None, False)):
+        ctx = browser.new_context(**({"user_agent": agent} if agent else {}))
+        ctx.add_init_script("try { localStorage.setItem('lang', 'en'); } catch {}")
+        page = ctx.new_page()
+        page.goto(site_url)
+        dialog = page.locator("#llm-dialog")
+        dialog.wait_for(state="visible")
+        assert ("On iPhone and iPad" in dialog.text_content()) == shown
+        ctx.close()
 
 
 # --- 3. the published pack (step 6d) ---------------------------------------------------------------

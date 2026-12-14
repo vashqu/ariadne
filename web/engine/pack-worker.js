@@ -5,6 +5,11 @@
 //   MedCPT query encoder 8-bit  search queries → vectors (CLS of the last hidden state, as core/embed.py)
 // Nothing typed is sent anywhere: the only requests are for the files in pack.json.
 //
+// Memory (iOS reloads a tab that uses too much, measured in tests/test_pack_e2e.py): the models' weights are in
+// separate files (<model>.onnx_data), which onnxruntime copies once into WebAssembly memory instead of three times
+// (that memory never shrinks); the translator is created before MedCPT is downloaded; each model file is let go
+// as soon as Transformers.js has read it; MedCPT encodes a few queries at a time.
+//
 // Messages in:  {type: 'load', manifest, base, keys, mode: 'session' | 'save' | 'saved'}, {type: 'cancel'},
 //               {type: 'translate', id, sentences}, {type: 'encode', id, queries},
 //               {type: 'tokenize', id, sentences} (the translator's input ids; for tests/test_pack_e2e.py)
@@ -16,6 +21,8 @@ import { AutoModel, AutoModelForSeq2SeqLM, AutoTokenizer, PreTrainedTokenizer, T
 
 const CACHE_NAME = 'ariadne-search-pack'; // as in pack.js
 const MAX_QUERY_TOKENS = 512; // core/embed.py QUERY_MAX_TOKENS
+const QUERY_BATCH = 8; // activations grow with batch × longest query: small batches keep the peak low
+const MODEL_FILE = /\.onnx(_data)?$/; // read once by Transformers.js, then let go
 const FILES_PATH = '/ariadne-pack/'; // where Transformers.js thinks the files are; it only ever reads them from `files`
 
 let manifest = null;
@@ -33,7 +40,10 @@ env.useCustomCache = true;
 env.customCache = {
   async match(key) {
     const path = [...files.keys()].find((p) => String(key).endsWith(`/${p}`));
-    return path ? new Response(files.get(path)) : undefined;
+    if (!path) return undefined;
+    const buf = files.get(path);
+    if (MODEL_FILE.test(path)) files.delete(path); // the only other copy is the one Transformers.js reads now
+    return new Response(buf);
   },
   async put() { /* the files are stored by this worker, already checked */ },
 };
@@ -77,18 +87,22 @@ async function download(f, base, signal, done, total) {
   return buf.buffer;
 }
 
-async function fetchAll(base, mode, signal) {
-  const total = manifest.bytes;
-  let cache = null;
-  if (mode !== 'session') {
-    try { cache = await caches.open(CACHE_NAME); } catch (e) { throw fail('storage', String(e)); }
-  }
+async function openCache(mode) {
+  if (mode === 'session') return null;
+  let cache;
+  try { cache = await caches.open(CACHE_NAME); } catch (e) { throw fail('storage', String(e)); }
   if (mode === 'save') {
+    const total = manifest.bytes;
     const est = await navigator.storage?.estimate?.().catch(() => null);
     if (est && est.quota - est.usage < total * 1.05) throw fail('space', `${Math.round((est.quota - est.usage) / 1e6)} MB free`);
   }
-  let done = 0;
-  for (const f of manifest.files) {
+  return cache;
+}
+
+// Downloads (or reads from Cache Storage) one model's files into `files`; returns the bytes done so far.
+async function fetchFiles(list, base, mode, cache, signal, done) {
+  const total = manifest.bytes;
+  for (const f of list) {
     if (signal.aborted) throw fail('cancelled');
     let buf;
     if (mode === 'saved') {
@@ -107,21 +121,20 @@ async function fetchAll(base, mode, signal) {
     files.set(f.path, buf);
     done += f.bytes;
   }
-  if (cache) { // files of an older pack version
-    const keep = new Set(manifest.files.map(cacheKey));
-    for (const req of await cache.keys()) if (!keep.has(req.url)) await cache.delete(req);
-  }
+  return done;
 }
 
 const text = (path) => new TextDecoder().decode(files.get(path));
 
-async function createModels() {
-  const { translator: tr, encoder: en } = manifest.models;
+const OPTIONS = { dtype: 'q8', device: 'wasm', use_external_data_format: true };
+
+async function createTranslator() {
+  const tr = manifest.models.translator;
   const marian = JSON.parse(text(`${tr.id}/marian.json`));
   const source = new PreTrainedTokenizer(JSON.parse(text(`${tr.id}/source_tokenizer.json`)), {});
   const ids = new Map(marian.pieces.map((p, i) => [p, i]));
   const special = new Set([marian.eos_id, marian.unk_id, marian.pad_id]);
-  const mt = await AutoModelForSeq2SeqLM.from_pretrained(tr.id, { dtype: 'q8', device: 'wasm' });
+  const mt = await AutoModelForSeq2SeqLM.from_pretrained(tr.id, OPTIONS);
   translator = {
     // Python's MarianTokenizer: source.spm pieces, each looked up by its text in the model's vocabulary
     encode(sentence) {
@@ -137,13 +150,17 @@ async function createModels() {
       return translator.decode(Array.from(out.data, Number));
     },
   };
+}
+
+async function createEncoder() {
+  const en = manifest.models.encoder;
   const tok = await AutoTokenizer.from_pretrained(en.id);
-  const model = await AutoModel.from_pretrained(en.id, { dtype: 'q8', device: 'wasm' });
+  const model = await AutoModel.from_pretrained(en.id, OPTIONS);
   encoder = {
     async encode(queries) {
       const vectors = [];
-      for (let i = 0; i < queries.length; i += 32) {
-        const batch = queries.slice(i, i + 32);
+      for (let i = 0; i < queries.length; i += QUERY_BATCH) {
+        const batch = queries.slice(i, i + QUERY_BATCH);
         const inputs = tok(batch, { padding: true, truncation: true, max_length: MAX_QUERY_TOKENS });
         const { last_hidden_state: h } = await model(inputs);
         const [n, len, dim] = h.dims;
@@ -159,9 +176,20 @@ async function load({ manifest: m, base, keys, mode }) {
   keyBase = keys;
   abort = new AbortController();
   try {
-    await fetchAll(base, mode, abort.signal);
+    const cache = await openCache(mode);
+    let done = 0;
+    // one model at a time: its files are in memory only while it is being created
+    for (const [key, create] of [['translator', createTranslator], ['encoder', createEncoder]]) {
+      const list = manifest.files.filter((f) => f.path.startsWith(`${manifest.models[key].id}/`));
+      done = await fetchFiles(list, base, mode, cache, abort.signal, done);
+      try { await create(); } catch (e) { throw fail('load', String(e)); }
+      files = new Map();
+    }
     progress('load', manifest.bytes, manifest.bytes, true);
-    try { await createModels(); } catch (e) { throw fail('load', String(e)); }
+    if (cache) { // files of an older pack version
+      const keep = new Set(manifest.files.map(cacheKey));
+      for (const req of await cache.keys()) if (!keep.has(req.url)) await cache.delete(req);
+    }
     postMessage({ type: 'ready' });
   } catch (e) {
     translator = encoder = null;

@@ -15,7 +15,8 @@ set order, so the script runs with PYTHONHASHSEED=0 (it restarts itself with it)
   3. export to ONNX with optimum (Opus-MT: encoder + merged decoder with past; MedCPT: the encoder);
   4. 8-bit dynamic quantization with onnxruntime, with the settings Transformers.js 3.7.6 uses for `q8` (int8
      weights, as the graphs have no Conv; per_channel=False, reduce_range=False);
-  5. the tokenizer files the browser reads (Opus-MT: see marian_files);
+  5. the tokenizer files the browser reads (Opus-MT: see marian_files); each model's weights in a separate file
+     (split_weights: less memory in the browser);
   6. pack/<model>/ with a README (license, attribution, what was changed) and the manifest with every file's
      size and SHA-256.
 pages/publish_pack.py then uploads pack/ to Hugging Face and records the pinned commit in the manifest.
@@ -53,11 +54,14 @@ DOWNLOAD = {
               "special_tokens_map.json", "added_tokens.json", "README.md", "LICENSE"],
 }
 # What the browser loads (paths inside pack/<model>/)
+# Each model is a graph file plus its weights in <name>_data (ONNX external data, see split_weights)
 PACK_FILES = {
     TRANSLATOR: ["config.json", "generation_config.json", "source_tokenizer.json", "marian.json",
-                 "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx", "README.md"],
+                 "onnx/encoder_model_quantized.onnx", "onnx/encoder_model_quantized.onnx_data",
+                 "onnx/decoder_model_merged_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx_data",
+                 "README.md"],
     ENCODER: ["config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
-              "onnx/model_quantized.onnx", "README.md", "LICENSE"],
+              "onnx/model_quantized.onnx", "onnx/model_quantized.onnx_data", "README.md", "LICENSE"],
 }
 TEST_SENTENCE = "Η μητέρα μου έχει καρκίνο του μαστού."
 
@@ -131,6 +135,36 @@ def quantize(path: Path) -> Path:
                          per_channel=False, reduce_range=False, extra_options={"EnableSubgraph": True})
     print(f"{q.name}: {q.stat().st_size / 1e6:.0f} MB", flush=True)
     return q
+
+
+def _tensors(graph):
+    """Every initializer, including those of subgraphs (the merged decoder's If branches)."""
+    import onnx
+
+    yield from graph.initializer
+    for node in graph.node:
+        for a in node.attribute:
+            if a.type == onnx.AttributeProto.GRAPH:
+                yield from _tensors(a.g)
+            for g in a.graphs:
+                yield from _tensors(g)
+
+
+def split_weights(src: Path, dst: Path) -> None:
+    """The quantized model as a graph file plus its weights in dst + "_data" (ONNX external data). Same weights,
+    byte for byte; onnxruntime-web then copies them once into WebAssembly memory instead of three times (the model
+    file, the parsed protobuf, the tensors), which keeps the browser's peak memory ~400 MB lower (DESIGN §7)."""
+    import onnx
+    from onnx import numpy_helper
+
+    model = onnx.load(str(src))
+    before = {t.name: numpy_helper.to_array(t).tobytes() for t in _tensors(model.graph)}
+    onnx.save_model(model, str(dst), save_as_external_data=True, all_tensors_to_one_file=True,
+                    location=dst.name + "_data", size_threshold=1024)
+    after = {t.name: numpy_helper.to_array(t).tobytes() for t in _tensors(onnx.load(str(dst)).graph)}
+    assert before == after, f"{dst.name}: weights changed when split"
+    print(f"{dst.name}: graph {dst.stat().st_size / 1e3:.0f} KB + weights "
+          f"{(dst.parent / (dst.name + '_data')).stat().st_size / 1e6:.0f} MB", flush=True)
 
 
 # --- 5. Opus-MT tokenizer files ------------------------------------------------------------------------
@@ -258,6 +292,7 @@ Changes made to the original (pages/pack.py in the ARIADNE repository rebuilds t
    also stores a stale `lm_head`, which transformers 4.x copies over the embeddings).
 2. Exported to ONNX with optimum (encoder; decoder with past key values, merged).
 3. Weights quantized to 8 bits (onnxruntime dynamic quantization, int8, per_channel=False, reduce_range=False).
+   The weights are stored next to each graph in `<name>.onnx_data` (ONNX external data), unchanged.
 4. The tokenizer was rewritten into two JSON files with the same content: source_tokenizer.json (the Greek
    SentencePiece model) and marian.json (the mapping to the model's vocabulary).
 generation_config.json is the original one; config.json is the exported one (without the local build path).
@@ -276,6 +311,7 @@ ARIADNE project.
 Changes made to the original (pages/pack.py in the ARIADNE repository rebuilds these files):
 1. Exported to ONNX with optimum (feature extraction).
 2. Weights quantized to 8 bits (onnxruntime dynamic quantization, int8, per_channel=False, reduce_range=False).
+   The weights are stored next to the graph in `model_quantized.onnx_data` (ONNX external data), unchanged.
 The tokenizer files are the original ones; config.json is the exported one (without the local build path).
 """,
 }
@@ -303,8 +339,8 @@ def build(work: Path, manifest_path: Path = MANIFEST) -> dict:
         d = pack / repo
         (d / "onnx").mkdir(parents=True)
         for name in PACK_FILES[repo]:
-            if name.startswith("onnx/"):
-                shutil.copyfile(onnx_dir[repo] / name[5:], d / name)
+            if name.startswith("onnx/") and name.endswith(".onnx"):
+                split_weights(onnx_dir[repo] / name[5:], d / name)  # also writes name + "_data"
         _clean_config(onnx_dir[repo] / "config.json", d / "config.json", repo)
         (d / "README.md").write_text(README[repo].format(repo=repo, rev=PINS[repo]))
     shutil.copyfile(src[TRANSLATOR] / "generation_config.json", pack / TRANSLATOR / "generation_config.json")
